@@ -8,7 +8,7 @@ Use Go and [Pion WebRTC](https://github.com/pion/webrtc). A trusted coordinator 
 
 Sessions run under the agent’s OS account and survive network disconnects. They do not survive agent restarts or machine reboots. No tmux dependency.
 
-This document records the agreed plan. Application implementation has not started.
+This document records the agreed plan. A transport prototype is available in `cmd/tentaicle-probe`, with a scoped-token test registry in `cmd/tentaicle-server`. The `cmd/tentaicle` foreground CLI/agent can launch a remote-selected program in a PTY and attach through that registry. The first terminal implementation starts on authenticated attachment and ends the program on disconnect; persistent sessions, Google authentication, and production enrollment remain planned. See `README.md` for local, two-machine, and terminal test commands.
 
 ## Architecture and interfaces
 
@@ -195,6 +195,16 @@ Document initial Google OAuth setup (a Web application client; an Internal conse
 5. **Distribution and AWS:** Add background agent mode, sleep inhibition, the release pipeline, Terraform, HTTPS, backups, diagnostics, and operator documentation.
 
 Each milestone includes its relevant automated tests. Complete the TURN proof before building features that depend on deployment connectivity.
+
+### Transport prototype progress
+
+The local Linux prototype has passed STUN binding checks and bidirectional WebRTC data-channel exchanges over both a direct host path and a forced TURN relay path using a locally built coturn server. Both peers reported relay candidates for the forced-relay test, and Unicode messages arrived in both directions. A loopback integration test also verifies a 16 KiB binary payload in both directions. Build, ordinary tests, race tests, and `go vet` pass on the local Linux amd64 host.
+
+The message probe supports loopback HTTP signaling and an authenticated TLS WebSocket registry. A separate foreground `tentaicle` CLI now connects to an agent-selected program in a PTY, with raw terminal I/O, resize, exit status, bounded transport backpressure, and process cleanup. The registry rejects connections whose requested mode does not match the agent's advertised message or terminal mode. The agent starts its configured executable only after authenticated signaling and a valid terminal-start frame; the client cannot select another executable. Terminal contents are never logged.
+
+The registry prototype uses separate machine-scoped agent credentials and client credentials, restricts discovery and connections to the same configured user, and keeps presence and in-flight connection state in memory. A local three-process test has verified registration, machine discovery, offer/answer routing, and bidirectional messages. Terminal integration tests use real Pion peers and PTYs to check Ctrl-C, resize, Unicode, slow-output backpressure, exit status, clean environment construction, cleanup, and terminal restoration on connection loss. This foreground test mode ends the program on disconnect and does not replace the persistent sessions, Google authentication, signed grants, leases, or durable registry specified above.
+
+These checks prove the local transport wiring; internet NAT traversal, the existing AWS TURN server, and macOS runtime compatibility still require validation before milestone 1 is complete.
 
 ## Validation and acceptance
 

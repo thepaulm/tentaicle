@@ -1,0 +1,93 @@
+package registry
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+func ReadPrivateFile(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open private file: %w", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1024*1024 {
+		return nil, errors.New("private file must be regular, at most 1 MiB, and have owner-only permissions (chmod 600)")
+	}
+	return io.ReadAll(io.LimitReader(file, 1024*1024+1))
+}
+
+// Dial requires verified TLS. An optional private CA is appended to system roots;
+// there is intentionally no certificate verification bypass for remote tests.
+func Dial(ctx context.Context, origin, tokenFile, caFile string) (*websocket.Conn, Message, error) {
+	var empty Message
+	endpoint, err := url.Parse(origin)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") {
+		return nil, empty, errors.New("registry must be an HTTPS origin without credentials, query, or path")
+	}
+	data, err := ReadPrivateFile(tokenFile)
+	if err != nil {
+		return nil, empty, err
+	}
+	token := strings.TrimSpace(string(data))
+	if len(token) < 32 || len(token) > 128 || strings.ContainsAny(token, " \t\r\n") {
+		return nil, empty, errors.New("invalid test token file")
+	}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
+	if caFile != "" {
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			roots = x509.NewCertPool()
+		}
+		ca, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, empty, fmt.Errorf("read registry CA: %w", err)
+		}
+		if !roots.AppendCertsFromPEM(ca) {
+			return nil, empty, errors.New("registry CA file has no valid certificates")
+		}
+		tlsConfig.RootCAs = roots
+	}
+	transport := &http.Transport{TLSClientConfig: tlsConfig, Proxy: http.ProxyFromEnvironment}
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("registry redirects are disabled") }}
+	endpoint.Scheme = "wss"
+	endpoint.Path = "/v1/probe/signal"
+	header := http.Header{"Authorization": []string{"Bearer " + token}}
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ws, response, err := websocket.Dial(dialCtx, endpoint.String(), &websocket.DialOptions{HTTPClient: client, HTTPHeader: header})
+	transport.CloseIdleConnections()
+	if err != nil {
+		if response != nil {
+			return nil, empty, fmt.Errorf("registry refused connection (HTTP %d)", response.StatusCode)
+		}
+		return nil, empty, errors.New("cannot reach registry over verified TLS; check its address, CA certificate, and network access")
+	}
+	ws.SetReadLimit(MaxMessage)
+	var ready Message
+	if err := wsjson.Read(dialCtx, ws, &ready); err != nil {
+		ws.CloseNow()
+		return nil, empty, errors.New("registry did not send a ready message")
+	}
+	if ready.Version != Version || ready.Type != "ready" {
+		ws.CloseNow()
+		return nil, empty, errors.New("unsupported registry protocol")
+	}
+	return ws, ready, nil
+}
