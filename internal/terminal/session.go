@@ -68,16 +68,23 @@ func resolveProgram(name string) (string, error) {
 	return "", errors.New("configured program not found in the standard executable path")
 }
 
-func environment(account *user.User, start Start) ([]string, error) {
+func validateStart(start Start) error {
 	if start.Size.Rows == 0 || start.Size.Cols == 0 || len(start.Term) == 0 || len(start.Term) > 128 || len(start.Lang) > 128 {
-		return nil, errors.New("invalid terminal start parameters")
+		return errors.New("invalid terminal start parameters")
 	}
 	for _, value := range []string{start.Term, start.Lang} {
 		for _, r := range value {
 			if r < 32 || r == 127 || r == '=' {
-				return nil, errors.New("invalid terminal environment value")
+				return errors.New("invalid terminal environment value")
 			}
 		}
+	}
+	return nil
+}
+
+func environment(account *user.User, start Start) ([]string, error) {
+	if err := validateStart(start); err != nil {
+		return nil, err
 	}
 	env := []string{"HOME=" + account.HomeDir, "USER=" + account.Username, "LOGNAME=" + account.Username, "PATH=" + defaultPath,
 		"SHELL=" + loginShell(account), "TERM=" + start.Term, "TENTAICLE_SESSION=connection"}

@@ -122,8 +122,17 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 		}
 	}()
 	defer func() { cancel(); <-readDone }()
+	var detachDeadline <-chan time.Time
+	var detachTimer *time.Timer
+	defer func() {
+		if detachTimer != nil {
+			detachTimer.Stop()
+		}
+	}()
 	for {
 		select {
+		case <-detachDeadline:
+			return errors.New("remote agent did not acknowledge detach")
 		case <-ctx.Done():
 			return ctx.Err()
 		case err := <-inputResult:
@@ -131,8 +140,9 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 				if sendErr := send(ctx, wire, frameDisconnect, nil); sendErr != nil {
 					return sendErr
 				}
-				flush(ctx, wire)
-				return nil
+				detachTimer = time.NewTimer(5 * time.Second)
+				detachDeadline = detachTimer.C
+				continue
 			}
 			return err
 		case frame := <-frames:
@@ -140,6 +150,17 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 				return frame.err
 			}
 			switch frame.kind {
+			case frameDetached:
+				if detachTimer == nil || len(frame.payload) != 0 {
+					return errors.New("unexpected detach acknowledgment")
+				}
+				// Confirm receipt before the agent closes signaling, whose loss
+				// would otherwise race delivery of the detach acknowledgment.
+				if err := send(ctx, wire, frameDetached, nil); err != nil {
+					return err
+				}
+				flush(ctx, wire)
+				return nil
 			case frameOutput:
 				if err := writeTerminal(ctx, outFD, frame.payload); err != nil {
 					return err
@@ -208,12 +229,12 @@ func forwardInput(ctx context.Context, wire Wire, fd int) error {
 					if err := send(ctx, wire, frameRedraw, nil); err != nil {
 						return err
 					}
-				case 0x1d:
+				case 0x02:
 					data = append(data, value)
 				default:
-					data = append(data, 0x1d, value)
+					data = append(data, 0x02, value)
 				}
-			} else if value == 0x1d {
+			} else if value == 0x02 {
 				escape = true
 			} else {
 				data = append(data, value)

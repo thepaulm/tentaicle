@@ -8,7 +8,7 @@ Use Go and [Pion WebRTC](https://github.com/pion/webrtc). A trusted coordinator 
 
 Sessions run under the agent’s OS account and survive network disconnects. They do not survive agent restarts or machine reboots. No tmux dependency.
 
-This document records the agreed plan. A transport prototype is available in `cmd/tentaicle-probe`, with a scoped-token test registry in `cmd/tentaicle-server`. The `cmd/tentaicle` foreground CLI/agent can launch a remote-selected program in a PTY and attach through that registry. The first terminal implementation starts on authenticated attachment and ends the program on disconnect; persistent sessions, Google authentication, and production enrollment remain planned. See `README.md` for local, two-machine, and terminal test commands.
+This document records the agreed plan. A transport prototype is available in `cmd/tentaicle-probe`, with a scoped-token test registry in `cmd/tentaicle-server`. The `cmd/tentaicle` foreground CLI/agent can launch a remote-selected program in a PTY and attach through that registry. One program survives client detach and connection loss, with bounded plain-text replay and manual reattachment. Multiple sessions, automatic client reconnection with input sequencing, Google authentication, and production enrollment remain planned. See `README.md` for local, two-machine, and terminal test commands.
 
 ## Architecture and interfaces
 
@@ -81,6 +81,22 @@ Trust the coordinator as the authorization authority: access depends on Google s
 
 Push revocation to connected agents immediately. Renew active connection authorization every 30 seconds with a 90-second lease: the CLI requests a signed lease bound to the connection ID and CLI device from the coordinator and sends it over the data channel, and the agent verifies it. Renewal therefore does not depend on the agent’s own coordinator connection. The coordinator refuses renewal after revocation. If renewal fails, detach remote clients at lease expiry while retaining local shells. Revoking an enrolled agent disables its registered key.
 
+### First use and migration from test credentials
+
+Google sign-in is the identity used for both registry access and authorization to a user's enrolled remotes. Sign-in alone does not grant access to another user's machines. Keep the administrator allow-list above; enrollment is not open registration for every Google account.
+
+On the local desktop, `tentaicle login --registry https://registry.example.com` starts browser approval and automatically stores that client's revocable credential. Later `machines` and `connect` commands use the saved registry and credential without token-file arguments. Signing in on another desktop gives access to the same owned machines after approving that desktop; no per-remote key transfer or pairing is needed.
+
+On the remote, first startup with `tentaicle agent run --registry https://registry.example.com --name office-pc --program /bin/bash -- -l` initiates enrollment if no agent identity exists. Generate the key locally and display an approval URL and code. The user may open the URL on a different computer or phone, sign in with Google, confirm the code and machine name, and approve enrollment. Bind the approval transaction to that public key and requested name; only the initiating process's separate secret polling token can retrieve its result. A browser approval code alone must never retrieve a device credential or authorize a different key. Keep `agent enroll --name <name>` available for explicit enrollment without starting the agent.
+
+After approval, save the agent identity and assigned name locally. Subsequent startup reuses it without Google interaction, manual registry edits, or changing the account's OS hostname. An explicitly supplied name must match the enrolled identity; do not silently rename or replace a machine. A duplicate name requires explicit `--replace` enrollment and browser approval before revoking the old identity. A rejected or revoked identity must not trigger silent replacement or fall back to test credentials.
+
+Use publicly trusted HTTPS for the registry and approval pages, so peers need only the registry URL and do not need a copied CA file. Keep Google's OAuth client secret and the coordinator's grant-signing private key on the coordinator. Google identity tokens are validated there, including signature, issuer, audience, expiry, and nonce. The remote receives connection grants rather than the client's Google tokens. Google identity scopes provide sign-in only; do not request access to mail, Drive, or other account data. Follow [Google's OpenID Connect guidance](https://developers.google.com/identity/openid-connect/openid-connect) and [server-side authorization-code flow](https://developers.google.com/identity/protocols/oauth2/web-server).
+
+Credentials still exist, but Tentaicle generates, stores, refreshes, and revokes them automatically. No user copies `agent.token`, `client.token`, private keys, or `ca.crt` between machines in this flow. Keep state, OAuth credentials, TURN secrets, private keys, private registry configuration, and terminal recordings outside the repository. Grant-signing keys and TLS keys remain separate. The coordinator remains the trusted authorization authority described above.
+
+This flow is planned, not implemented. The existing `probe-init` token registry remains an explicitly separate test mode until browser approval, persistent identity storage, per-connection grants, and revocation have been implemented and tested together. Document the migration before replacing a deployed test registry; do not reinterpret a test token as a Google-authenticated identity.
+
 ### Transport
 
 Use Pion’s reliable, ordered WebRTC data channels with ICE and authenticated coordinator signaling. Mandatory DTLS encrypts every channel end to end, including through TURN; add no second encryption layer. Use only pure-Go cryptography (no OpenSSL or cgo).
@@ -108,7 +124,7 @@ Start sessions from a minimal environment: `HOME`, `USER`, `LOGNAME`, `SHELL`, a
 
 Support multiple sessions per machine, with a default limit of eight. Sessions have an ID and an optional user-supplied name; commands accept either. Allow one attached client per session, local or remote; reject additional attachments with a clear “already attached” response that offers takeover. With `--takeover` (or confirmation in interactive `connect`, which shows each session’s attachment state), an authorized client of the same user displaces the attached client, which is told it was taken over and detached. Takeover lets a user recover a session held by a dead client without waiting for its reconnect window, or one left attached in a local terminal.
 
-Place the local terminal into raw mode while attached and always restore its state on exit or failure. Propagate window sizes and resize events. Deliver Ctrl-C through the PTY. Reserve `Ctrl-]` followed by `d` for detach and `r` for redraw, with an escaping mechanism for literal input.
+Place the local terminal into raw mode while attached and always restore its state on exit or failure. Propagate window sizes and resize events. Deliver Ctrl-C through the PTY. Reserve `Ctrl-B` followed by `d` for detach and `r` for redraw, with an escaping mechanism for literal input.
 
 Keep disconnected shells running until explicit termination, shell exit, or agent shutdown. Disable automatic idle expiry by default.
 
@@ -202,7 +218,7 @@ The local Linux prototype has passed STUN binding checks and bidirectional WebRT
 
 The message probe supports loopback HTTP signaling and an authenticated TLS WebSocket registry. A separate foreground `tentaicle` CLI now connects to an agent-selected program in a PTY, with raw terminal I/O, resize, exit status, bounded transport backpressure, and process cleanup. The registry rejects connections whose requested mode does not match the agent's advertised message or terminal mode. The agent starts its configured executable only after authenticated signaling and a valid terminal-start frame; the client cannot select another executable. Terminal contents are never logged.
 
-The registry prototype uses separate machine-scoped agent credentials and client credentials, restricts discovery and connections to the same configured user, and keeps presence and in-flight connection state in memory. A local three-process test has verified registration, machine discovery, offer/answer routing, and bidirectional messages. Terminal integration tests use real Pion peers and PTYs to check Ctrl-C, resize, Unicode, slow-output backpressure, exit status, clean environment construction, cleanup, and terminal restoration on connection loss. This foreground test mode ends the program on disconnect and does not replace the persistent sessions, Google authentication, signed grants, leases, or durable registry specified above.
+The registry prototype uses separate machine-scoped agent credentials and client credentials, restricts discovery and connections to the same configured user, and keeps presence and in-flight connection state in memory. A local three-process test has verified registration, machine discovery, offer/answer routing, and bidirectional messages. Terminal integration tests use real Pion peers and PTYs to check Ctrl-C, resize, Unicode, slow-output backpressure, exit status, clean environment construction, cleanup, and terminal restoration on connection loss. The foreground agent preserves one shell across detach and transport loss, re-registers to accept another client, and retains up to 1 MiB of plain-text output in memory with terminal controls removed during replay. Explicit program exit starts a fresh program on the next attachment. This does not yet implement multiple sessions, automatic client reconnection with input sequencing, Google authentication, signed grants, leases, or durable registry storage specified above.
 
 These checks prove the local transport wiring; internet NAT traversal, the existing AWS TURN server, and macOS runtime compatibility still require validation before milestone 1 is complete.
 
@@ -213,6 +229,9 @@ Use unit tests for authorization, credential rotation, approval expiry, protocol
 Acceptance requires:
 
 - Headless CLI login and agent enrollment approved in another device’s browser.
+- First agent startup accepts a name, completes browser approval, and saves its identity without copied credentials or manual registry edits; later startups reuse it.
+- Expired or reused approval codes, an incorrect polling secret, a substituted public key or name, and browser approval without CSRF protection are rejected.
+- Forged Google identity tokens and tokens with the wrong issuer, audience, nonce, or expiry are rejected.
 - Owned machines listed correctly; other users cannot discover or access them.
 - Interactive shells work on Linux and macOS, including Unicode, Ctrl-C, resizing, and terminal-state restoration.
 - Direct and forced-relay connections both pass against the deployment’s TURN server.

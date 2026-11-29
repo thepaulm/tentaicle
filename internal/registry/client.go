@@ -17,6 +17,8 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
+var ErrUnauthorized = errors.New("registry credential was rejected")
+
 func ReadPrivateFile(path string) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -75,6 +77,9 @@ func Dial(ctx context.Context, origin, tokenFile, caFile string) (*websocket.Con
 	transport.CloseIdleConnections()
 	if err != nil {
 		if response != nil {
+			if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+				return nil, empty, ErrUnauthorized
+			}
 			return nil, empty, fmt.Errorf("registry refused connection (HTTP %d)", response.StatusCode)
 		}
 		return nil, empty, errors.New("cannot reach registry over verified TLS; check its address, CA certificate, and network access")

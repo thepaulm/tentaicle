@@ -51,6 +51,12 @@ func NewChannel(ctx context.Context, dc *webrtc.DataChannel, fail func(error)) *
 func (c *Channel) Close() { c.cancel() }
 
 func (c *Channel) Receive(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if c.ctx.Err() != nil {
+		return nil, errors.New("terminal channel closed")
+	}
 	select {
 	case data := <-c.frames:
 		return data, nil
@@ -62,6 +68,12 @@ func (c *Channel) Receive(ctx context.Context) ([]byte, error) {
 }
 
 func (c *Channel) Send(ctx context.Context, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.ctx.Err() != nil {
+		return errors.New("terminal channel closed")
+	}
 	if len(data) == 0 || len(data) > MaxFrameSize {
 		return errors.New("terminal frame exceeds transport bounds")
 	}
@@ -73,6 +85,12 @@ func (c *Channel) Send(ctx context.Context, data []byte) error {
 		return errors.New("terminal channel closed")
 	}
 	defer func() { <-c.sender }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.ctx.Err() != nil {
+		return errors.New("terminal channel closed")
+	}
 	for c.dc.BufferedAmount()+uint64(len(data)) > 64*1024 {
 		select {
 		case <-c.space:

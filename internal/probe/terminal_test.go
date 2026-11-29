@@ -161,7 +161,7 @@ func TestInteractiveProgramResizeCtrlCAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Redraw is a protocol round trip ordered before the next input chunk.
-	if _, err := master.Write([]byte{0x1d, 'r'}); err != nil {
+	if _, err := master.Write([]byte{0x02, 'r'}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.WriteString(master, "stty size\n"); err != nil {

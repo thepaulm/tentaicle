@@ -25,6 +25,53 @@ type registryOptions struct {
 }
 
 func runRegistry(ctx context.Context, options registryOptions, logger *log.Logger) error {
+	if !options.terminal || options.register == "" {
+		return runRegistryOnce(ctx, options, logger, nil, nil)
+	}
+	if err := options.program.Validate(); err != nil {
+		return err
+	}
+	host := terminal.NewHost(ctx, options.program)
+	defer host.Close()
+	registered := false
+	delay := 100 * time.Millisecond
+	for {
+		err := runRegistryOnce(ctx, options, logger, host, func() {
+			registered = true
+			delay = 100 * time.Millisecond
+		})
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !registered || errors.Is(err, registry.ErrUnauthorized) {
+			return err
+		}
+		var exit *terminal.ExitError
+		if errors.As(err, &exit) {
+			logger.Printf("program exited with status %d; agent is waiting for another client", exit.Code)
+		} else if err != nil {
+			logger.Printf("connection ended: %v; agent will register again", err)
+		} else {
+			logger.Print("terminal connection ended; agent is waiting for another client")
+		}
+		// A new signaling socket releases the previous connection on existing
+		// coordinators. Keep the Host (and its shell) across these registrations.
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		if err == nil || errors.As(err, &exit) {
+			delay = 100 * time.Millisecond
+		} else {
+			delay = min(delay*2, 5*time.Second)
+		}
+	}
+}
+
+func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.Logger, host *terminal.Host, onRegistered func()) error {
 	modes := 0
 	if options.register != "" {
 		modes++
@@ -104,6 +151,9 @@ func runRegistry(ctx context.Context, options registryOptions, logger *log.Logge
 			}
 		}
 		logger.Printf("registered machine %q; waiting for a client", options.register)
+		if onRegistered != nil {
+			onRegistered()
+		}
 		offer, err = readSignal(ctx, ws)
 		if err != nil {
 			return err
@@ -223,10 +273,14 @@ func runRegistry(ctx context.Context, options registryOptions, logger *log.Logge
 			}
 		}()
 		if options.register != "" {
-			logger.Print("authenticated terminal connection; starting configured program")
-			err = terminal.Serve(sessionCtx, channel.terminal, options.program)
+			logger.Print("authenticated terminal connection; attaching configured program")
+			if host != nil {
+				err = host.Attach(sessionCtx, channel.terminal)
+			} else {
+				err = terminal.Serve(sessionCtx, channel.terminal, options.program)
+			}
 		} else {
-			logger.Print("terminal connected; Ctrl-] then d disconnects, Ctrl-] then r redraws")
+			logger.Print("terminal connected; Ctrl-B then d disconnects, Ctrl-B then r redraws")
 			err = terminal.Client(sessionCtx, channel.terminal, os.Stdin, os.Stdout)
 		}
 		if errors.Is(err, context.Canceled) && context.Cause(sessionCtx) != nil {

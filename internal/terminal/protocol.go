@@ -1,5 +1,6 @@
 // Package terminal manages PTYs and terminal frames independently of WebRTC and
-// coordinator authorization. Call Serve only after authenticating the connection.
+// coordinator authorization. Call Serve or Host.Attach only after authenticating
+// the connection.
 package terminal
 
 import (
@@ -21,6 +22,7 @@ const (
 	frameDisconnect
 	frameExitAck
 	frameRedraw
+	frameDetached
 )
 
 const maxFrameSize = 16 * 1024

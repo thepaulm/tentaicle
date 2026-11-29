@@ -2,3 +2,19 @@
 /tentaicle-probe
 /tentaicle
 /tentaicle-server
+
+# Local credentials and private test/deployment state.
+.env
+.env.*
+!.env.example
+*.token
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+registry.json
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*

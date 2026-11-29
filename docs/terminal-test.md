@@ -2,11 +2,11 @@
 
 The `tentaicle` binary starts a program chosen by the remote host and attaches a local terminal to its PTY over WebRTC. `tentaicle-probe` remains a separate message-only transport tool. Neither application depends on tmux.
 
-This foreground prototype runs one program for one connection. It starts the program only after the registry has authenticated both peers, routed a matching terminal-mode offer, and the local terminal has supplied valid terminal parameters. Disconnecting or exiting either peer ends the program and the agent process. Persistent detached sessions, replay, multiple sessions, Google login, signed authorization grants, and leases remain planned.
+This foreground prototype keeps one program running across successive client connections, with one attached client at a time. It starts the program only after the registry has authenticated both peers, routed a matching terminal-mode offer, and the local terminal has supplied valid terminal parameters. Detaching or losing the connection preserves the shell and its jobs. Stopping the agent ends the program. Multiple sessions, Google login, signed authorization grants, and leases remain planned.
 
 ## Update binaries first
 
-The archives now contain three executables: `tentaicle`, `tentaicle-probe`, and `tentaicle-server`. Update the coordinator and both peers from the new archive for their platform. The coordinator needs the new terminal-mode registration support. Its existing token configuration and TLS files can remain in place; restart it after replacing its binary.
+The archives contain three executables: `tentaicle`, `tentaicle-probe`, and `tentaicle-server`. Update `tentaicle` on both peers and restart the agent to enable persistent detach. A coordinator that already supports terminal-mode registration needs no update for this change. Older message-only coordinators need the terminal-aware `tentaicle-server`; their existing token configuration and TLS files can remain in place.
 
 Build locally with Go 1.26 or newer:
 
@@ -39,9 +39,13 @@ chmod 600 ./agent.token
 
 The agent registers immediately and waits for an authenticated terminal client. Leave this foreground agent running for the test. Its startup console shows connection metadata, not the program's terminal output.
 
+In this test mode, `--name` must match the machine name assigned to `agent.token` in the coordinator's private `registry.json`. Changing only the startup flag cannot rename a remote. To rename the test machine, change that agent credential's `machine` value on the coordinator, restart the coordinator, and use the same new name in `agent run --name` and `connect`. Existing tokens and TLS files remain valid. The [planned Google enrollment flow](../PLAN.md#first-use-and-migration-from-test-credentials) will let you choose a name on first startup and approve it through a browser, without copying credentials or editing the registry.
+
 `--program` is an executable path or a bare name resolved from the standard system executable path. Put application arguments after `--`. For example, `--program /bin/bash -- --noprofile --norc -i` starts interactive Bash without startup files. Arguments are passed directly to the program, with no shell command-string interpretation added by Tentaicle. Only the remote launch chooses the executable and arguments; the connecting client cannot replace them.
 
 Programs start in the account's home directory with a minimal environment: account identity/home, a standard `PATH`, the account's login shell, the client's terminal type and locale, and a `TENTAICLE_SESSION` marker. Agent variables such as `SSH_AUTH_SOCK`, `DISPLAY`, and `DBUS_SESSION_BUS_ADDRESS` are not inherited. Use Bash's `-l` argument when you want its login startup files to set up the rest of your environment.
+
+Reattachment keeps the program's existing working directory, environment, and jobs. `TERM` and locale remain those of the first client; attaching from a different terminal type may render imperfectly. If the program exits, the agent waits and starts a fresh instance of the configured program when the next client attaches.
 
 ## Local host: discover and attach
 
@@ -69,14 +73,20 @@ Local stdin and stdout must be terminals. Terminal bytes are forwarded without l
 | Input | Behavior |
 |---|---|
 | Ctrl-C | Delivered to the remote PTY, so it interrupts the foreground application |
-| Ctrl-] then `d` | Disconnect; in this prototype this also ends the remote program |
-| Ctrl-] then `r` | Prompt the remote application to redraw by briefly changing and restoring PTY size |
-| Ctrl-] then Ctrl-] | Send a literal Ctrl-] |
+| Ctrl-B then `d` | Detach the client, leaving the remote program and agent running |
+| Ctrl-B then `r` | Prompt the remote application to redraw by briefly changing and restoring PTY size |
+| Ctrl-B then Ctrl-B | Send a literal Ctrl-B |
 
-`/quit` is a message-probe command, not a terminal escape. Inside Bash, use `exit` to finish normally. On disconnect the agent sends graceful termination, closes its PTY, and force-kills remaining tracked processes after five seconds. Linux cleanup tracks the PTY session, including job-control process groups; macOS uses a snapshot of the program's descendant processes. Daemonized processes that leave the terminal session are outside this prototype's process supervision.
+Hold Ctrl and press `B`, release both keys, then press `d`. Rerun the same `connect` command to resume. `/quit` belongs to the message probe. Typing `exit` or Ctrl-D at an empty Bash prompt still ends Bash.
+
+While detached the agent continues draining output into a bounded, in-memory 1 MiB plain-text history. Reattachment replays that history and requests a redraw. Replay omits terminal escape sequences, including queries and clipboard controls; colors and full-screen state are not reconstructed. A notice marks discarded older output. Use Ctrl-B then `r` if an application needs another redraw. No terminal history is written to disk.
+
+Client reconnection is manual. After detach, connection loss, or program exit, the agent opens a fresh registry connection, briefly changing presence while it becomes available again. It retries registry failures after its initial successful registration, with a delay capped at five seconds; rejected credentials stop the agent. Stopping or restarting the agent loses its shell and history. Automatic client reconnection, output offsets, and input acknowledgments remain planned, so input delivery at the instant of network loss is uncertain.
+
+On program exit or agent shutdown, the agent sends graceful termination, closes the PTY, and force-kills remaining tracked processes after five seconds. Linux cleanup tracks the PTY session, including job-control process groups; macOS uses a snapshot of the program's descendant processes. Daemonized processes that leave the terminal session are outside this prototype's process supervision.
 
 ## Network configuration
 
 Use the same registry and ICE configuration as the message test. For the STUN-only setup, the registry supplies `stun:YOUR_EC2_PUBLIC_IP:43818`; omit `--relay-only`. For an authenticated TURN test, add `--relay-only` to both terminal commands and confirm a relayed path. Peers receive ICE settings from the registry rather than taking their own TURN credentials.
 
-Linux tests cover PTY execution, literal arguments, clean environment construction, Ctrl-C, resizing, Unicode and binary output, output backpressure, exit status, process cleanup, and terminal restoration after connection loss. Linux and macOS binaries are cross-built for amd64 and arm64; macOS runtime validation and the real EC2/two-machine test are still pending.
+Linux tests cover PTY execution, literal arguments, clean environment construction, Ctrl-C, resizing, Unicode and binary output, output backpressure, exit status, process cleanup, terminal restoration, shell survival after detach and connection loss, successive registry attachments, and bounded replay filtering. Linux and macOS binaries are cross-built for amd64 and arm64; macOS runtime validation and the real EC2/two-machine test are still pending.
