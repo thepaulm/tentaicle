@@ -2,7 +2,7 @@
 
 The `tentaicle` binary starts a program chosen by the remote host and attaches a local terminal to its PTY over WebRTC. `tentaicle-probe` remains a separate message-only transport tool. Neither application depends on tmux.
 
-This foreground prototype keeps one program running across successive client connections, with one attached client at a time. It starts the program only after the registry has authenticated both peers, routed a matching terminal-mode offer, and the local terminal has supplied valid terminal parameters. Detaching or losing the connection preserves the shell and its jobs. Stopping the agent ends the program. Multiple sessions, Google login, signed authorization grants, and leases remain planned.
+This guide uses the scoped-token test coordinator. For Google login, signed connection grants, and revocation leases, use [Google sign-in and remote enrollment](google-auth.md). Both modes keep one program running across successive client connections, with one attached client at a time. The program starts only after authenticated signaling and valid terminal parameters; Google mode also requires a signed grant before terminal frames. Detaching or losing the connection preserves the shell and its jobs. Stopping the agent ends the program. Multiple sessions remain planned.
 
 ## Update binaries first
 
@@ -39,7 +39,7 @@ chmod 600 ./agent.token
 
 The agent registers immediately and waits for an authenticated terminal client. Leave this foreground agent running for the test. Its startup console shows connection metadata, not the program's terminal output.
 
-In this test mode, `--name` must match the machine name assigned to `agent.token` in the coordinator's private `registry.json`. Changing only the startup flag cannot rename a remote. To rename the test machine, change that agent credential's `machine` value on the coordinator, restart the coordinator, and use the same new name in `agent run --name` and `connect`. Existing tokens and TLS files remain valid. The [planned Google enrollment flow](../PLAN.md#first-use-and-migration-from-test-credentials) will let you choose a name on first startup and approve it through a browser, without copying credentials or editing the registry.
+In this test mode, `--name` must match the machine name assigned to `agent.token` in the coordinator's private `registry.json`. Changing only the startup flag cannot rename a remote. To rename the test machine, change that agent credential's `machine` value on the coordinator, restart the coordinator, and use the same new name in `agent run --name` and `connect`. Existing tokens and TLS files remain valid. The [Google enrollment flow](google-auth.md) lets you choose a name on first startup and approve it through a browser, without copying credentials or editing the registry.
 
 `--program` is an executable path or a bare name resolved from the standard system executable path. Put application arguments after `--`. For example, `--program /bin/bash -- --noprofile --norc -i` starts interactive Bash without startup files. Arguments are passed directly to the program, with no shell command-string interpretation added by Tentaicle. Only the remote launch chooses the executable and arguments; the connecting client cannot replace them.
 

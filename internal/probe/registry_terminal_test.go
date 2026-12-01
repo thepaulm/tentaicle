@@ -3,6 +3,7 @@ package probe
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,12 +17,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/pion/webrtc/v4"
+	"github.com/thepaulm/tentaicle/internal/auth"
 	"github.com/thepaulm/tentaicle/internal/registry"
 	"github.com/thepaulm/tentaicle/internal/terminal"
 )
 
 func TestRegistryAgentAcceptsSuccessiveTerminalClients(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		name := "test-token"
+		if approved {
+			name = "approved-identity"
+		}
+		t.Run(name, func(t *testing.T) { testRegistryTerminalClients(t, approved) })
+	}
+}
+
+func testRegistryTerminalClients(t *testing.T, approved bool) {
 	if os.Geteuid() == 0 {
 		t.Skip("agent refuses root")
 	}
@@ -30,29 +43,65 @@ func TestRegistryAgentAcceptsSuccessiveTerminalClients(t *testing.T) {
 	defer cancel()
 	dir := t.TempDir()
 	config := registry.Config{}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := &approvedAuthority{key: key, tokens: map[string]registry.Credential{}}
+	tokens := map[string]string{}
 	for _, role := range []string{"agent", "client"} {
 		token := rand.Text() + rand.Text()
 		hash := sha256.Sum256([]byte(token))
 		credential := registry.Credential{User: "test", Role: role, TokenHash: hex.EncodeToString(hash[:])}
+		credential.ID = role + "-identity"
+		authority.tokens[token] = credential
+		tokens[role] = token
 		if role == "agent" {
 			credential.Machine = "remote-test"
 		}
+		authority.tokens[token] = credential
 		config.Credentials = append(config.Credentials, credential)
 		if err := os.WriteFile(filepath.Join(dir, role+".token"), []byte(token), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	coordinator, err := registry.New(ctx, config)
+	var coordinator *registry.Server
+	if approved {
+		coordinator, err = registry.NewAuthenticated(ctx, nil, authority)
+	} else {
+		coordinator, err = registry.New(ctx, config)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewTLSServer(coordinator)
+	authority.origin = server.URL
 	t.Cleanup(server.Close)
 	ca := filepath.Join(dir, "ca.crt")
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
 	logs := &safeLog{}
+	accounts := map[string]*auth.Client{}
+	if approved {
+		for _, role := range []string{"agent", "client"} {
+			account, err := auth.NewClient(server.URL, filepath.Join(dir, role), role, ca)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(account.Close)
+			identity := authority.tokens[tokens[role]]
+			state := auth.LocalState{Origin: server.URL, Role: role, ID: identity.ID, User: identity.User, Name: identity.Machine, Tokens: auth.Tokens{Access: tokens[role], Expires: time.Now().Add(time.Hour).Unix()}}
+			data, err := json.Marshal(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(account.Dir, role+".json"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			accounts[role] = account
+		}
+	}
 	logger := log.New(logs, "", 0)
 	defer func() {
 		if t.Failed() {
@@ -63,15 +112,26 @@ func TestRegistryAgentAcceptsSuccessiveTerminalClients(t *testing.T) {
 	}()
 	agentDone := make(chan error, 1)
 	go func() {
-		agentDone <- runRegistry(ctx, registryOptions{
+		options := registryOptions{
 			origin: server.URL, tokenFile: filepath.Join(dir, "agent.token"), caFile: ca,
 			register: "remote-test", terminal: true,
 			program: terminal.Program{Path: "/bin/bash", Args: []string{"--noprofile", "--norc", "-i"}},
-		}, logger)
+		}
+		if approved {
+			options.account = accounts["agent"]
+			options.tokenFile = ""
+		}
+		agentDone <- runRegistry(ctx, options, logger)
 	}()
 	t.Cleanup(func() { cancel(); <-agentDone })
 	clientToken := filepath.Join(dir, "client.token")
-	inventory, _, err := registry.Dial(ctx, server.URL, clientToken, ca)
+	dialClient := func() (*websocket.Conn, registry.Message, error) {
+		if approved {
+			return registry.DialAccess(ctx, server.URL, tokens["client"], accounts["client"].HTTP)
+		}
+		return registry.Dial(ctx, server.URL, clientToken, ca)
+	}
+	inventory, _, err := dialClient()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +164,7 @@ func TestRegistryAgentAcceptsSuccessiveTerminalClients(t *testing.T) {
 	for attempt := 0; attempt < 3; attempt++ {
 		t.Logf("attachment %d", attempt+1)
 		waitAvailable(attempt + 1)
-		ws, _, err := registry.Dial(ctx, server.URL, clientToken, ca)
+		ws, _, err := dialClient()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,6 +212,11 @@ func TestRegistryAgentAcceptsSuccessiveTerminalClients(t *testing.T) {
 			t.Fatal(err)
 		case <-ctx.Done():
 			t.Fatal("registry terminal connection timed out")
+		}
+		if approved {
+			if err := auth.AuthorizeClient(ctx, channel.terminal, answer.Grant); err != nil {
+				t.Fatal(err)
+			}
 		}
 		master, slave := localTTY(t)
 		clientCtx, stopClient := context.WithCancel(ctx)

@@ -31,6 +31,9 @@ import (
 
 func main() {
 	if err := command(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		log.Printf("ERROR: %v", err)
 		os.Exit(1)
 	}
@@ -38,9 +41,15 @@ func main() {
 
 func command(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: tentaicle-server probe-init|probe [flags]; this is a test coordinator")
+		return errors.New("usage: tentaicle-server serve|keygen|users|probe-init|probe [flags]")
+	}
+	if args[0] == "--help" || args[0] == "-h" {
+		fmt.Println("usage: tentaicle-server serve|keygen|users|probe-init|probe [flags]\nserve: Google-authenticated registry behind an HTTPS proxy\nusers: add, list, or remove allowed Google accounts\nkeygen: create a private grant-signing key\nprobe-init, probe: separate scoped-token test mode")
+		return nil
 	}
 	switch args[0] {
+	case "serve", "users", "keygen":
+		return authenticatedCommand(args)
 	case "probe-init":
 		flags := flag.NewFlagSet("probe-init", flag.ContinueOnError)
 		dir := flags.String("dir", "", "new private directory for test configuration and credentials")
@@ -98,7 +107,7 @@ func command(args []string) error {
 		}
 		return err
 	default:
-		return errors.New("unknown command; use probe-init or probe")
+		return errors.New("unknown command; use serve, users, keygen, probe-init, or probe")
 	}
 }
 

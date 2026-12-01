@@ -1,6 +1,6 @@
 # Test registry on EC2
 
-This deploys the current test registry for a two-machine experiment. It supports message probes and terminal agents using scoped test tokens and a private test CA. The production Google-authenticated coordinator, SQLite storage, Terraform, and release deployment are still planned. To launch a chosen remote program after deployment, see [the terminal test](terminal-test.md). Update the coordinator and both peers from the latest archive for that feature; keep existing token and TLS files.
+This deploys the scoped-token test registry for a two-machine experiment, using a private test CA. For the separate Google-authenticated coordinator with SQLite identities and browser enrollment, see [Google sign-in and remote enrollment](google-auth.md). Terraform and release deployment automation remain planned. To launch a chosen remote program in test mode, see [the terminal test](terminal-test.md). Update the coordinator and both peers from the latest archive for that feature; keep existing token and TLS files.
 
 The commands below use an Ubuntu x86_64 instance in `us-west-2`, with the existing STUN/TURN server running separately. Use the `linux-arm64` archive instead for an arm64 instance. Go, Docker, and coturn are not needed on the registry host.
 

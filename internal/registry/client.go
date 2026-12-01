@@ -68,13 +68,34 @@ func Dial(ctx context.Context, origin, tokenFile, caFile string) (*websocket.Con
 	}
 	transport := &http.Transport{TLSClientConfig: tlsConfig, Proxy: http.ProxyFromEnvironment}
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("registry redirects are disabled") }}
+	defer transport.CloseIdleConnections()
+	return dialBearer(ctx, endpoint, token, "/v1/probe/signal", client)
+}
+
+// DialAccess uses a short-lived credential from browser-approved authentication.
+// Its caller supplies the same verified HTTPS client used for credential refresh.
+func DialAccess(ctx context.Context, origin, token string, client *http.Client) (*websocket.Conn, Message, error) {
+	endpoint, err := url.Parse(origin)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") {
+		return nil, Message{}, errors.New("invalid registry HTTPS origin")
+	}
+	if client == nil || len(token) < 32 || len(token) > 128 || strings.ContainsAny(token, " \t\r\n") {
+		return nil, Message{}, errors.New("invalid registry credential")
+	}
+	// Bound the handshake with its context, without imposing an HTTP body
+	// timeout on the upgraded WebSocket's entire lifetime.
+	handshakeClient := *client
+	handshakeClient.Timeout = 0
+	return dialBearer(ctx, endpoint, token, "/v1/signal", &handshakeClient)
+}
+func dialBearer(ctx context.Context, endpoint *url.URL, token, path string, client *http.Client) (*websocket.Conn, Message, error) {
+	var empty Message
 	endpoint.Scheme = "wss"
-	endpoint.Path = "/v1/probe/signal"
+	endpoint.Path = path
 	header := http.Header{"Authorization": []string{"Bearer " + token}}
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	ws, response, err := websocket.Dial(dialCtx, endpoint.String(), &websocket.DialOptions{HTTPClient: client, HTTPHeader: header})
-	transport.CloseIdleConnections()
 	if err != nil {
 		if response != nil {
 			if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {

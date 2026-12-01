@@ -8,7 +8,7 @@ Use Go and [Pion WebRTC](https://github.com/pion/webrtc). A trusted coordinator 
 
 Sessions run under the agent’s OS account and survive network disconnects. They do not survive agent restarts or machine reboots. No tmux dependency.
 
-This document records the agreed plan. A transport prototype is available in `cmd/tentaicle-probe`, with a scoped-token test registry in `cmd/tentaicle-server`. The `cmd/tentaicle` foreground CLI/agent can launch a remote-selected program in a PTY and attach through that registry. One program survives client detach and connection loss, with bounded plain-text replay and manual reattachment. Multiple sessions, automatic client reconnection with input sequencing, Google authentication, and production enrollment remain planned. See `README.md` for local, two-machine, and terminal test commands.
+This document records the agreed plan, including features still pending. `cmd/tentaicle-server serve` now implements Google browser approval, a separate SQLite identity store, an administrator allow-list, revocable client and agent identities, signed connection grants, and leases. `cmd/tentaicle` supports login and first-start enrollment with a chosen machine name. One program survives detach and connection loss, with bounded plain-text replay and manual reattachment. The scoped-token test registry and message probe remain separate. Multiple sessions, automatic client recovery with input sequencing, AWS Secrets Manager integration, live signing-key rotation, durable access-event retention, and automated backups remain planned. See [the Google-auth deployment guide](docs/google-auth.md); real Google sign-in and macOS runtime behavior still require deployment validation.
 
 ## Architecture and interfaces
 
@@ -65,6 +65,12 @@ Implement an application-owned browser approval flow:
 
 Use Google’s server-side authorization-code flow with exact registered HTTPS callbacks, state, nonce, secure browser sessions, and validated ID tokens. Request only identity scopes. This approval mechanism is our own; do not assume Google supports device authorization for this use case.
 
+Google's publishing status and test-user list are not an authorization boundary. Google permits accounts outside that list to authenticate when only basic identity scopes are requested, including the scopes Tentaicle uses; see [Google's audience rules](https://support.google.com/cloud/answer/15549945). Immediately after validating the Google response at the OAuth callback, check the verified identity against Tentaicle's own administrator-managed allow-list. Reject an unapproved account before creating an authorized browser session, allowing approval, enrolling an agent, or issuing any CLI credential. Do not create an allowed user automatically from a successful Google login. An empty allow-list permits nobody.
+
+Recheck the user's enabled status when approving a pending transaction, issuing or refreshing credentials, listing machines, requesting connections, and renewing leases. Browser sessions and device credentials must not retain authorization after the user is removed. Pending-transaction creation and polling are limited bootstrap endpoints: they remain rate-limited and expose no machine inventory or credential until an authorized user explicitly approves the bound request.
+
+Use `/v1/auth/google/callback` under the configured public HTTPS registry origin as the OAuth callback. Register its exact URL with Google, including a non-default port if configured; for example, `https://registry.example.com:43817/v1/auth/google/callback`.
+
 Approval codes expire after 10 minutes and are single-use. Rate-limit creation, code entry, and polling. Browser approval must require an explicit action protected against CSRF.
 
 CLI devices receive short-lived access tokens and rotating opaque refresh credentials. Store refresh credentials hashed on the server. Reuse of a rotated refresh credential revokes that device’s credential family, except that the immediately previous credential is accepted once within 60 seconds of rotation if its replacement has not been used, so a lost refresh response does not revoke the device.
@@ -95,7 +101,7 @@ Use publicly trusted HTTPS for the registry and approval pages, so peers need on
 
 Credentials still exist, but Tentaicle generates, stores, refreshes, and revokes them automatically. No user copies `agent.token`, `client.token`, private keys, or `ca.crt` between machines in this flow. Keep state, OAuth credentials, TURN secrets, private keys, private registry configuration, and terminal recordings outside the repository. Grant-signing keys and TLS keys remain separate. The coordinator remains the trusted authorization authority described above.
 
-This flow is planned, not implemented. The existing `probe-init` token registry remains an explicitly separate test mode until browser approval, persistent identity storage, per-connection grants, and revocation have been implemented and tested together. Document the migration before replacing a deployed test registry; do not reinterpret a test token as a Google-authenticated identity.
+This flow is implemented by the separate `serve` coordinator and documented in [the Google-auth deployment guide](docs/google-auth.md). Tests cover browser approval with a local identity provider, persistent identity storage, role restrictions, per-connection grants bound to actual DTLS certificates, lease expiry, refresh recovery, and revocation. The first deployment uses a private signing-key file; AWS Secrets Manager integration and live current/next signing-key rotation remain planned. Keep `probe-init` and `probe` as explicit test mode and never reinterpret a test token as a Google-authenticated identity.
 
 ### Transport
 
@@ -218,7 +224,7 @@ The local Linux prototype has passed STUN binding checks and bidirectional WebRT
 
 The message probe supports loopback HTTP signaling and an authenticated TLS WebSocket registry. A separate foreground `tentaicle` CLI now connects to an agent-selected program in a PTY, with raw terminal I/O, resize, exit status, bounded transport backpressure, and process cleanup. The registry rejects connections whose requested mode does not match the agent's advertised message or terminal mode. The agent starts its configured executable only after authenticated signaling and a valid terminal-start frame; the client cannot select another executable. Terminal contents are never logged.
 
-The registry prototype uses separate machine-scoped agent credentials and client credentials, restricts discovery and connections to the same configured user, and keeps presence and in-flight connection state in memory. A local three-process test has verified registration, machine discovery, offer/answer routing, and bidirectional messages. Terminal integration tests use real Pion peers and PTYs to check Ctrl-C, resize, Unicode, slow-output backpressure, exit status, clean environment construction, cleanup, and terminal restoration on connection loss. The foreground agent preserves one shell across detach and transport loss, re-registers to accept another client, and retains up to 1 MiB of plain-text output in memory with terminal controls removed during replay. Explicit program exit starts a fresh program on the next attachment. This does not yet implement multiple sessions, automatic client reconnection with input sequencing, Google authentication, signed grants, leases, or durable registry storage specified above.
+The scoped-token registry prototype restricts discovery and connections to the same configured user and keeps live presence and signaling in memory. The Google-authenticated coordinator adds durable SQLite identities, independent allow-list checks at the Google callback and authorization boundaries, agent nonce signatures, rotating client credentials, grants bound to actual DTLS certificates, and revocation leases. Terminal integration tests use real Pion peers and PTYs to check Ctrl-C, resize, Unicode, slow-output backpressure, exit status, environment construction, cleanup, and restoration on connection loss. Both registry modes preserve one shell across detach and transport loss, re-register to accept another client, and retain up to 1 MiB of plain-text output in memory with terminal controls removed during replay. Explicit program exit starts a fresh program on the next attachment. Multiple sessions and automatic client recovery with input sequencing are still pending.
 
 These checks prove the local transport wiring; internet NAT traversal, the existing AWS TURN server, and macOS runtime compatibility still require validation before milestone 1 is complete.
 
@@ -250,6 +256,8 @@ Acceptance requires:
 - Expired, replayed, revoked, wrong-agent, and wrong-user grants are rejected.
 - A grant presented on a connection whose DTLS fingerprint does not match is rejected.
 - A Google account not on the allow-list cannot log in, enroll, or connect.
+- A valid Google identity outside Tentaicle's allow-list is rejected at the OAuth callback before any authorized browser session, device credential, or agent enrollment is created, even when Google allows that account to authenticate in Testing mode.
+- An empty allow-list denies everyone; removal between Google login and transaction approval or credential issuance denies approval and issuance.
 - Credential revocation disconnects active clients within 90 seconds even if a push is lost.
 - The agent survives SSH disconnect and logout on Linux with `KillUserProcesses=no`, and on macOS after SSH disconnect.
 - Coordinator restart preserves enrollment; agent restart clearly invalidates previous sessions.

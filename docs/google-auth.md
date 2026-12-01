@@ -1,0 +1,274 @@
+# Google sign-in and remote enrollment
+
+The Google-authenticated coordinator uses a separate SQLite identity database and
+`/v1/signal`. The existing `probe` coordinator and `/v1/probe/signal` remain a
+separate test mode. Test tokens cannot authenticate to the new coordinator.
+
+This implements browser approval, an administrator-managed allow-list, persistent
+client and agent identities, revocation, and signed terminal connection grants.
+Real Google sign-in must be checked after deployment; ordinary tests use a local
+identity provider and generated signing keys without production credentials.
+
+## Google project and public HTTPS
+
+Create a Google Cloud project and configure Google Auth Platform with a Web
+application OAuth client. Register the exact redirect URI:
+
+```text
+https://registry.example.com:43817/v1/auth/google/callback
+```
+
+Replace the example hostname with the actual registry hostname. Keep the port
+and callback path identical in Google and the coordinator's `public_url`.
+Download the Web client's JSON outside the source repository. It must include
+that redirect URI. Only the coordinator needs this file.
+
+Request only `openid` and `email`. Google permits accounts outside its test-user
+list to authenticate when only identity scopes are requested, even in Testing
+mode. Tentaicle therefore verifies the Google token and checks its own allow-list
+at the callback, before presenting approval or issuing a device credential. An
+empty allow-list permits nobody. See [Google's audience rules](https://support.google.com/cloud/answer/15549945).
+
+Use a publicly trusted certificate on the public HTTPS listener. An existing
+Nginx website may keep ports 80/443 while a separate Tentaicle server block uses
+43817 and the same hostname certificate. Keep the Google OAuth client separate
+from any other application's client.
+
+## Prepare the coordinator on Ubuntu
+
+These examples assume the existing `tentaicle` service account and binaries in
+`/opt/tentaicle`. The agent itself runs as the interactive user's ordinary account.
+
+Build the platform archives with `bash scripts/build-test-archives.sh`, transfer
+the Linux archive and `SHA256SUMS` using your existing SSH access, verify checksums,
+and install the updated binaries. See [the EC2 test guide](ec2-registry-test.md)
+for transfer and verification commands. Updating a binary does not update an
+already running process. Keep the working token registry available for rollback.
+
+As root on the coordinator:
+
+```sh
+install -d -o tentaicle -g tentaicle -m 700 \
+  /var/lib/tentaicle/auth /var/lib/tentaicle/auth/state
+```
+
+Place the downloaded Google client JSON at
+`/var/lib/tentaicle/auth/google-client.json`, owned by `tentaicle:tentaicle` with
+mode 600. Do not paste its contents into chat, commit it, or distribute it to
+clients or agents.
+
+Generate a new signing key as the service user; this refuses to overwrite a key:
+
+```sh
+runuser -u tentaicle -- /opt/tentaicle/tentaicle-server keygen \
+  --out /var/lib/tentaicle/auth/grant-signing.key
+```
+
+Create `/var/lib/tentaicle/auth/coordinator.json`, substituting the actual host:
+
+```json
+{
+  "public_url": "https://registry.example.com:43817",
+  "google_credentials_file": "/var/lib/tentaicle/auth/google-client.json",
+  "signing_key_file": "/var/lib/tentaicle/auth/grant-signing.key",
+  "ice_servers": [
+    {"urls": ["stun:registry.example.com:43818"]}
+  ]
+}
+```
+
+```sh
+chown tentaicle:tentaicle /var/lib/tentaicle/auth/coordinator.json
+chmod 600 /var/lib/tentaicle/auth/coordinator.json
+```
+
+For TURN, each ICE entry may also contain `username` and `credential`; those
+values are private and must remain outside the repository. STUN-only settings
+retain the direct-connectivity limitations of the original experiment.
+
+Add your Google email to Tentaicle's own allow-list. Run administration as the
+service user so the database and SQLite sidecars retain the correct ownership:
+
+```sh
+runuser -u tentaicle -- /opt/tentaicle/tentaicle-server users add \
+  --state-dir /var/lib/tentaicle/auth/state YOUR_GOOGLE_EMAIL
+
+runuser -u tentaicle -- /opt/tentaicle/tentaicle-server users list \
+  --state-dir /var/lib/tentaicle/auth/state
+```
+
+The entry binds to Google's issuer and stable account subject on first login.
+Email changes do not transfer that identity to another Google account.
+
+## Start alongside the test backend
+
+Use a new loopback port, **43815**, while the interim TLS test backend remains on
+43816. Do not add an inbound security-group rule for either backend port.
+
+Create `/etc/systemd/system/tentaicle-registry.service`:
+
+```ini
+[Unit]
+Description=Tentaicle Google-authenticated registry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=tentaicle
+Group=tentaicle
+WorkingDirectory=/var/lib/tentaicle/auth
+ExecStart=/opt/tentaicle/tentaicle-server serve --config /var/lib/tentaicle/auth/coordinator.json --state-dir /var/lib/tentaicle/auth/state --listen 127.0.0.1:43815
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tentaicle/auth/state
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+systemctl daemon-reload
+systemctl enable --now tentaicle-registry
+systemctl status tentaicle-registry --no-pager
+curl --fail http://127.0.0.1:43815/healthz
+```
+
+The health check returns HTTP 200 with an empty body. `serve` refuses non-loopback
+listeners; Nginx terminates public HTTPS. The new backend does not depend on the
+test CA's seven-day certificate.
+
+## Switch the Tentaicle Nginx listener
+
+Use [the Nginx example](../deploy/nginx/tentaicle.conf.example), replacing its
+example hostname and certificate paths. Keep the existing website's server
+blocks intact. It supports WebSocket upgrades and does not log authentication
+callback requests, which contain OAuth authorization codes.
+
+If migrating the interim configuration from the guided setup, back it up outside
+Nginx's included directories. Both `proxy_pass` lines change from
+`https://127.0.0.1:43816` to `http://127.0.0.1:43815`; remove the `proxy_ssl_*`
+directives, which belonged to the old TLS backend. Keep public HTTPS enabled.
+
+```sh
+cp /etc/nginx/sites-available/tentaicle /root/tentaicle.before-google.conf
+```
+
+After editing, validate before reloading:
+
+```sh
+nginx -t
+systemctl reload nginx
+curl --fail https://registry.example.com:43817/healthz
+```
+
+Check external HTTPS without `--cacert` from the desktop as well. Keep the test
+backend running until Google login, enrollment, connection, and rejection of an
+unlisted account have been checked. Rollback restores the saved Nginx file,
+validates with `nginx -t`, and reloads Nginx. The test backend retains its original
+tokens and seven-day certificate; rollback is available only while that
+certificate remains valid.
+
+## Desktop login and first remote startup
+
+Stop any existing test agent before replacing it; restarting an agent ends its
+old shells. Install the updated `tentaicle` on both peers. Omit `--token-file` and
+unset `TENTAICLE_TOKEN_FILE` and test-only CA settings when using Google login.
+
+On the desktop:
+
+```sh
+unset TENTAICLE_TOKEN_FILE TENTAICLE_REGISTRY_CA
+./tentaicle login --registry https://registry.example.com:43817
+```
+
+The CLI prints a URL and code. Open the URL, enter the code, sign in with the
+allow-listed Google account, check the device label and code, and click Approve.
+The CLI saves its identity automatically; no token or CA file is transferred.
+
+On the remote, as the account whose shell you want to expose:
+
+```sh
+unset TENTAICLE_TOKEN_FILE TENTAICLE_REGISTRY_CA
+./tentaicle agent run \
+  --registry https://registry.example.com:43817 \
+  --name office-pc --program /bin/bash -- -l
+```
+
+First startup generates an Ed25519 key locally and prints another approval URL
+and code. You can approve it in the desktop's browser. Check the Google account,
+machine name, and code before approval. Only the public key is enrolled; the
+private key remains on the remote. The agent then waits for a connection.
+`agent enroll --name office-pc` is also available without starting a program.
+
+On the desktop, using the saved registry and identity:
+
+```sh
+./tentaicle machines
+./tentaicle connect office-pc
+```
+
+Ctrl-B then `d` detaches without exiting the remote shell. Reconnect with the same
+command. Later agent starts reuse the saved registry and name:
+
+```sh
+./tentaicle agent run --program /bin/bash -- -l
+```
+
+An explicitly supplied startup name must match enrollment. To replace an
+existing machine, use `agent enroll --name office-pc --replace` and explicitly
+approve the replacement warning. Rejected or revoked identities do not fall back
+to test tokens or silently enroll again.
+
+Identities are owner-only files under `~/.local/state/tentaicle` on Linux, or
+`~/Library/Application Support/tentaicle` on macOS. `--state-dir` supports an
+explicit separate private directory; an identity cannot silently change registry.
+Clients and agents use separate files, so both can run under one desktop account.
+
+## Revocation, lifetimes, and limits
+
+```sh
+./tentaicle devices
+./tentaicle device revoke DEVICE_ID
+./tentaicle machine revoke office-pc
+./tentaicle logout
+```
+
+Administrator removal revokes the user's existing clients and machines:
+
+```sh
+runuser -u tentaicle -- /opt/tentaicle/tentaicle-server users remove \
+  --state-dir /var/lib/tentaicle/auth/state USER_ID_OR_EMAIL
+```
+
+Access tokens last five minutes. Desktop refresh credentials rotate automatically
+and expire after 30 days, requiring another Google login. A lost refresh response
+has one retry within 60 seconds; reuse outside that grace revokes that device.
+Agents authenticate with signed, single-use nonces and have no inactivity expiry.
+
+The coordinator rechecks ownership and enabled status for registry operations.
+Every terminal connection has an Ed25519-signed grant bound to its user, device,
+agent, connection ID, action, and the client's actual DTLS certificate fingerprint.
+The grant must be presented before terminal-start frames. Signed leases renew
+every 30 seconds and expire after at most 90 seconds without renewal. Expiry or
+client revocation detaches the client while the agent keeps its shell running.
+Machine revocation stops that agent's registry access.
+
+There are at most 64 active clients and 128 enrolled machines per user, 512 pending
+approval transactions, and 128 simultaneous signaling sockets. Public bootstrap
+endpoints and browser approval are rate-limited; codes expire after ten minutes.
+The coordinator stores token hashes, not plaintext refresh or access credentials.
+Back up the private SQLite database consistently, together with its separate
+signing key and OAuth configuration; never place them in the source repository.
+
+This first deployment uses a single signing key in a private file. Live signing
+key rotation with a current/next key set, AWS Secrets Manager integration, durable
+access-event retention, and automated database backup/restore remain planned.
+The coordinator remains the trusted authorization authority. Mac binaries are
+cross-built; macOS runtime validation and live Google login require deployment
+verification.

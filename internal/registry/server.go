@@ -33,6 +33,17 @@ type connection struct {
 	requestID     string
 	expires       time.Time
 	answered      bool
+	grant         string
+}
+
+// Authority supplies persistent Google-approved identities. Test registries
+// retain their separate, explicitly configured static-token path.
+type Authority interface {
+	Authenticate(context.Context, string) (Credential, error)
+	Allowed(context.Context, Credential) bool
+	Machines(context.Context, string) ([]Credential, error)
+	KeySet() map[string]string
+	NewConnection(context.Context, Credential, Credential, string, string) (string, error)
 }
 
 type Server struct {
@@ -43,6 +54,39 @@ type Server struct {
 	agents      map[string]*peer
 	connections map[string]*connection
 	slots       chan struct{}
+	authority   Authority
+}
+
+func NewAuthenticated(ctx context.Context, ice []ICEServer, authority Authority) (*Server, error) {
+	if authority == nil {
+		return nil, errors.New("authentication authority is required")
+	}
+	if err := CheckICEConfig(Config{ICEServers: ice}); err != nil {
+		return nil, err
+	}
+	return &Server{ctx: ctx, ice: ice, authority: authority, agents: make(map[string]*peer), connections: make(map[string]*connection), slots: make(chan struct{}, 128)}, nil
+}
+
+// Revalidate closes revoked peers without waiting for the heartbeat. Heartbeat
+// checks remain a fallback when administrators edit state in another process.
+func (s *Server) Revalidate() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.authority == nil {
+		return
+	}
+	for _, p := range s.agents {
+		if !s.authority.Allowed(s.ctx, p.identity) {
+			p.cancel()
+		}
+	}
+	for _, c := range s.connections {
+		for _, p := range []*peer{c.client, c.agent} {
+			if !s.authority.Allowed(s.ctx, p.identity) {
+				p.cancel()
+			}
+		}
+	}
 }
 
 func New(ctx context.Context, config Config) (*Server, error) {
@@ -85,7 +129,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if r.URL.Path != "/v1/probe/signal" || r.Method != http.MethodGet {
+	path := "/v1/probe/signal"
+	if s.authority != nil {
+		path = "/v1/signal"
+	}
+	if r.URL.Path != path || r.Method != http.MethodGet {
 		http.NotFound(w, r)
 		return
 	}
@@ -100,6 +148,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	hash := sha256.Sum256([]byte(strings.TrimPrefix(header, "Bearer ")))
 	identity, ok := s.credentials[hex.EncodeToString(hash[:])]
+	if s.authority != nil {
+		var err error
+		identity, err = s.authority.Authenticate(r.Context(), strings.TrimPrefix(header, "Bearer "))
+		ok = err == nil
+	}
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -131,7 +184,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.agents[key] = p
 	}
-	s.enqueue(p, Message{Type: "ready", Machine: identity.Machine, ICEServers: s.ice})
+	ready := Message{Type: "ready", Machine: identity.Machine, ICEServers: s.ice}
+	if s.authority != nil {
+		ready.User, ready.Identity, ready.Keys = identity.User, identity.ID, s.authority.KeySet()
+	}
+	s.enqueue(p, ready)
 	s.mu.Unlock()
 	defer s.remove(p)
 	go s.writeLoop(ctx, ws, p)
@@ -175,6 +232,9 @@ func (s *Server) writeLoop(ctx context.Context, ws *websocket.Conn, p *peer) {
 				return
 			}
 		case <-ticker.C:
+			if s.authority != nil && !s.authority.Allowed(ctx, p.identity) {
+				return
+			}
 			s.expire()
 			pingCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			err := ws.Ping(pingCtx)
@@ -200,6 +260,11 @@ func (s *Server) handle(p *peer, m Message) {
 	reject := func(code string) {
 		s.enqueue(p, Message{Type: "error", RequestID: m.RequestID, ConnectionID: m.ConnectionID, Code: code})
 	}
+	if s.authority != nil && !s.authority.Allowed(s.ctx, p.identity) {
+		reject("forbidden")
+		p.cancel()
+		return
+	}
 	if m.Type == "register" && p.identity.Role == "agent" {
 		if (m.Mode != "messages" && m.Mode != "terminal") || s.busy(p) {
 			reject("invalid_mode")
@@ -211,7 +276,20 @@ func (s *Server) handle(p *peer, m Message) {
 	}
 	if m.Type == "list" && p.identity.Role == "client" {
 		machines := make([]Machine, 0)
-		for _, credential := range s.credentials {
+		credentials := []Credential{}
+		if s.authority != nil {
+			var err error
+			credentials, err = s.authority.Machines(s.ctx, p.identity.User)
+			if err != nil {
+				reject("forbidden")
+				return
+			}
+		} else {
+			for _, c := range s.credentials {
+				credentials = append(credentials, c)
+			}
+		}
+		for _, credential := range credentials {
 			if credential.Role != "agent" || credential.User != p.identity.User {
 				continue
 			}
@@ -261,8 +339,25 @@ func (s *Server) handle(p *peer, m Message) {
 			return
 		}
 		id := hex.EncodeToString(idBytes)
-		s.connections[id] = &connection{client: p, agent: agent, requestID: m.RequestID, expires: time.Now().Add(30 * time.Second)}
-		s.enqueue(agent, Message{Type: "offer", RequestID: m.RequestID, ConnectionID: id, Description: m.Description, Mode: mode})
+		grant := ""
+		if s.authority != nil {
+			if mode != "terminal" {
+				reject("invalid_mode")
+				return
+			}
+			fingerprint, err := offerFingerprint(m.Description)
+			if err != nil {
+				reject("invalid_offer")
+				return
+			}
+			grant, err = s.authority.NewConnection(s.ctx, p.identity, agent.identity, id, fingerprint)
+			if err != nil {
+				reject("forbidden")
+				return
+			}
+		}
+		s.connections[id] = &connection{client: p, agent: agent, requestID: m.RequestID, expires: time.Now().Add(30 * time.Second), grant: grant}
+		s.enqueue(agent, Message{Type: "offer", RequestID: m.RequestID, ConnectionID: id, Description: m.Description, Mode: mode, Grant: grant})
 		return
 	}
 	if m.Type == "answer" && p.identity.Role == "agent" {
@@ -276,10 +371,40 @@ func (s *Server) handle(p *peer, m Message) {
 			return
 		}
 		c.answered = true
-		s.enqueue(c.client, Message{Type: "answer", RequestID: c.requestID, ConnectionID: m.ConnectionID, Description: m.Description})
+		s.enqueue(c.client, Message{Type: "answer", RequestID: c.requestID, ConnectionID: m.ConnectionID, Description: m.Description, Grant: c.grant})
 		return
 	}
 	reject("forbidden")
+}
+
+func offerFingerprint(raw json.RawMessage) (string, error) {
+	var d struct {
+		SDP string `json:"sdp"`
+	}
+	if json.Unmarshal(raw, &d) != nil {
+		return "", errors.New("invalid SDP")
+	}
+	result := ""
+	for _, line := range strings.Split(d.SDP, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "a=fingerprint:") {
+			continue
+		}
+		parts := strings.Fields(strings.TrimPrefix(line, "a=fingerprint:"))
+		if len(parts) != 2 || parts[0] != "sha-256" {
+			return "", errors.New("SHA-256 DTLS fingerprint required")
+		}
+		value := strings.ToLower(strings.ReplaceAll(parts[1], ":", ""))
+		decoded, err := hex.DecodeString(value)
+		if err != nil || len(decoded) != sha256.Size || (result != "" && result != value) {
+			return "", errors.New("ambiguous DTLS fingerprint")
+		}
+		result = value
+	}
+	if result == "" {
+		return "", errors.New("missing DTLS fingerprint")
+	}
+	return result, nil
 }
 
 func (s *Server) busy(agent *peer) bool {

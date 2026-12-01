@@ -2,6 +2,8 @@ package probe
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/pion/webrtc/v4"
+	"github.com/thepaulm/tentaicle/internal/auth"
 	"github.com/thepaulm/tentaicle/internal/registry"
 	"github.com/thepaulm/tentaicle/internal/terminal"
 )
@@ -22,6 +25,7 @@ type registryOptions struct {
 	machines, json, relay     bool
 	terminal                  bool
 	program                   terminal.Program
+	account                   *auth.Client
 }
 
 func runRegistry(ctx context.Context, options registryOptions, logger *log.Logger) error {
@@ -82,7 +86,7 @@ func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.L
 	if options.machines {
 		modes++
 	}
-	if modes != 1 || options.tokenFile == "" {
+	if modes != 1 || (options.tokenFile == "" && options.account == nil) {
 		return errors.New("registry mode needs --token-file and exactly one of --register, --machine, or --machines")
 	}
 	if options.json && !options.machines {
@@ -93,11 +97,37 @@ func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.L
 			return err
 		}
 	}
-	ws, ready, err := registry.Dial(ctx, options.origin, options.tokenFile, options.caFile)
+	var ws *websocket.Conn
+	var ready registry.Message
+	var err error
+	if options.account != nil {
+		var access string
+		access, err = options.account.Access(ctx)
+		if errors.Is(err, auth.ErrDenied) {
+			return registry.ErrUnauthorized
+		}
+		if err == nil {
+			ws, ready, err = registry.DialAccess(ctx, options.origin, access, options.account.HTTP)
+		}
+	} else {
+		ws, ready, err = registry.Dial(ctx, options.origin, options.tokenFile, options.caFile)
+	}
 	if err != nil {
 		return err
 	}
 	defer ws.CloseNow()
+	if options.account != nil && (len(ready.Keys) == 0 || ready.Identity == "" || ready.User == "") {
+		return errors.New("registry did not provide authenticated identity and signing keys")
+	}
+	if options.account != nil {
+		saved, err := auth.LoadState(options.account.Dir, options.account.Role)
+		if err != nil {
+			return err
+		}
+		if saved.ID != ready.Identity || saved.User != ready.User {
+			return errors.New("registry identity does not match saved enrollment")
+		}
+	}
 	if options.register != "" && ready.Machine != options.register {
 		return errors.New("agent credential is not assigned to the requested machine")
 	}
@@ -134,6 +164,7 @@ func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.L
 		return nil
 	}
 	var offer registry.Message
+	var authorization registry.Message
 	if options.register != "" {
 		if options.terminal {
 			registerCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -164,6 +195,7 @@ func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.L
 		if options.terminal && offer.Mode != "terminal" {
 			return errors.New("offer is not authorized for a terminal connection")
 		}
+		authorization = offer
 	}
 	config := webrtc.Configuration{}
 	for _, server := range ready.ICEServers {
@@ -231,6 +263,7 @@ func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.L
 		if answer.Type != "answer" {
 			return errors.New("expected a connection answer")
 		}
+		authorization = answer
 		var remote webrtc.SessionDescription
 		if err := json.Unmarshal(answer.Description, &remote); err != nil {
 			return errors.New("invalid answer description")
@@ -240,7 +273,7 @@ func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.L
 		}
 	}
 	// Keep reading after negotiation so WebSocket pings maintain registry presence.
-	// Losing the coordinator ends this test connection; production leases are not implemented.
+	// Losing the coordinator ends the attachment but preserves an agent-owned PTY.
 	go func() {
 		for {
 			message, err := readSignal(ctx, ws)
@@ -265,23 +298,52 @@ func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.L
 		}
 		sessionCtx, stop := context.WithCancelCause(ctx)
 		defer stop(nil)
-		go func() {
+		go func(failureCtx context.Context) {
 			select {
 			case err := <-peer.failures:
 				stop(err)
-			case <-sessionCtx.Done():
+			case <-failureCtx.Done():
 			}
-		}()
+		}(sessionCtx)
+		var wire terminal.Wire = channel.terminal
+		if options.account != nil {
+			if options.register != "" {
+				certificate := peer.pc.SCTP().Transport().GetRemoteCertificate()
+				if len(certificate) == 0 {
+					return errors.New("remote DTLS certificate unavailable")
+				}
+				sum := sha256.Sum256(certificate)
+				var finish context.CancelFunc
+				sessionCtx, wire, finish, err = auth.AuthorizeAgent(sessionCtx, wire, authorization.Grant, ready.Keys, options.origin, ready.User, ready.Identity, authorization.ConnectionID, hex.EncodeToString(sum[:]))
+				if err != nil {
+					return err
+				}
+				defer finish()
+			} else {
+				grant, verifyErr := auth.VerifyGrant(authorization.Grant, ready.Keys, options.origin)
+				if verifyErr != nil || grant.Kind != "grant" || grant.User != ready.User || grant.Device != ready.Identity || grant.Connection != authorization.ConnectionID {
+					return auth.ErrDenied
+				}
+				if err := auth.AuthorizeClient(sessionCtx, wire, authorization.Grant); err != nil {
+					return err
+				}
+				go func() {
+					if err := options.account.RenewConnection(sessionCtx, wire, grant, ready.Keys); err != nil {
+						stop(err)
+					}
+				}()
+			}
+		}
 		if options.register != "" {
 			logger.Print("authenticated terminal connection; attaching configured program")
 			if host != nil {
-				err = host.Attach(sessionCtx, channel.terminal)
+				err = host.Attach(sessionCtx, wire)
 			} else {
-				err = terminal.Serve(sessionCtx, channel.terminal, options.program)
+				err = terminal.Serve(sessionCtx, wire, options.program)
 			}
 		} else {
 			logger.Print("terminal connected; Ctrl-B then d disconnects, Ctrl-B then r redraws")
-			err = terminal.Client(sessionCtx, channel.terminal, os.Stdin, os.Stdout)
+			err = terminal.Client(sessionCtx, wire, os.Stdin, os.Stdout)
 		}
 		if errors.Is(err, context.Canceled) && context.Cause(sessionCtx) != nil {
 			return context.Cause(sessionCtx)

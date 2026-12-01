@@ -2,11 +2,13 @@
 
 A remote-terminal application in development. See [PLAN.md](PLAN.md) for the architecture and intended product behavior.
 
-`tentaicle` now runs an explicitly selected remote program, such as `/bin/bash -l`, inside a PTY through the test registry. Press **Ctrl-B then d** to detach while keeping the shell and its jobs running; rerun `tentaicle connect` to reattach. Each foreground agent hosts one program with one attached client at a time. See [Run a selected remote program](docs/terminal-test.md) for commands and limits. Build from source with Go 1.26 or newer, or use the updated archives.
+See [TODO.md](TODO.md) for the current checkpoint and deployment steps to resume.
 
-`tentaicle-probe` is an interactive WebRTC data-channel experiment. It sends lines between two processes using either loopback signaling or an authenticated test registry. It does not start a shell or implement persistent terminal sessions or reconnection. The test registry uses scoped bearer credentials; the planned Google login and enrollment system is not implemented yet.
+`tentaicle` runs an explicitly selected remote program, such as `/bin/bash -l`, inside a PTY. Press **Ctrl-B then d** to detach while keeping the shell and its jobs running; rerun `tentaicle connect` to reattach. Each foreground agent hosts one program with one attached client at a time. Build from source with Go 1.26 or newer, or use the updated archives.
 
-The [Google sign-in and enrollment plan](PLAN.md#first-use-and-migration-from-test-credentials) replaces manual token and CA-file distribution with browser approval. It will let you name a remote on first startup, approve it from another device, and access your enrolled machines after signing in locally. Remote private keys stay on the machines that generate them. This is planned functionality; the current prototype still needs the scoped test-token files.
+Use [Google sign-in and remote enrollment](docs/google-auth.md) to deploy the Google-authenticated coordinator, allow your Google account, sign in locally, and name a remote on first startup. Browser approval works from another device; credentials are stored automatically and remote private keys stay on the machines that generate them. The registry enforces its own allow-list independently of Google's Testing status. Live Google sign-in needs deployment verification; automated tests use a local identity provider.
+
+`tentaicle-probe` remains an interactive message-only WebRTC experiment. The scoped-token registry and [terminal test](docs/terminal-test.md) remain available as an explicitly separate test mode. These test tokens do not work with the Google-authenticated coordinator.
 
 ## Registry and two-machine test
 
@@ -68,7 +70,7 @@ Replace `--machines` with `--machine remote-test` to connect. Add `--json` to li
 
 The registry supplies ICE settings to both peers. To configure a TURN server instead of STUN, set `TENTAICLE_PROBE_TURN_USER` and `TENTAICLE_PROBE_TURN_PASSWORD` in the coordinator's environment before `probe-init`, and pass a `turn:host:3478?transport=udp` URL to `--ice-server`. The private `registry.json` then contains those TURN credentials. Add `--relay-only` to both peers to prove relaying; both must report `selected path: relayed`. STUN alone cannot provide a relay when direct traversal fails.
 
-This probe is a single-connection, message-only test mode; use `tentaicle` for the [interactive terminal test](docs/terminal-test.md). Registration lasts while the agent WebSocket is connected. `/quit`, peer exit, or loss of the registry ends the message test; rerun the agent to accept another client. Configuration persists on disk, but live registrations and in-flight signaling are in memory. Restart the coordinator after changing credentials or ICE configuration; removing a credential and restarting revokes it. Google login, agent public keys, signed grants, leases, SQLite persistence, multiple terminal sessions, and automatic client recovery remain in the implementation plan.
+This probe is a single-connection, message-only test mode; use `tentaicle` for the [interactive terminal test](docs/terminal-test.md). Registration lasts while the agent WebSocket is connected. `/quit`, peer exit, or loss of the registry ends the message test; rerun the agent to accept another client. Configuration persists on disk, but live registrations and in-flight signaling are in memory. Restart the coordinator after changing credentials or ICE configuration; removing a credential and restarting revokes it. Google login, agent public keys, signed grants, leases, and SQLite identities are available through the separate [Google-authenticated coordinator](docs/google-auth.md). Multiple terminal sessions and automatic client recovery remain planned.
 
 For a private test without opening a public coordinator port, use an existing private network or SSH forwarding for the HTTPS registry connection. STUN/TURN still needs to be reachable by both peers, and the TLS hostname must match the forwarded registry address.
 
