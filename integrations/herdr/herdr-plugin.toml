@@ -1,0 +1,12 @@
+id = "tentaicle.remote"
+name = "Tentaicle"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Open Tentaicle remote terminals in Herdr"
+platforms = ["linux", "macos"]
+
+[[panes]]
+id = "connect"
+title = "Tentaicle remote"
+placement = "tab"
+command = ["bash", "./connect.sh"]

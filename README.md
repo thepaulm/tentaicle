@@ -8,6 +8,8 @@ See [TODO.md](TODO.md) for the current checkpoint and deployment steps to resume
 
 Use [Google sign-in and remote enrollment](docs/google-auth.md) to deploy the Google-authenticated coordinator, allow your Google account, sign in locally, and name a remote on first startup. Browser approval works from another device; credentials are stored automatically and remote private keys stay on the machines that generate them. The registry enforces its own allow-list independently of Google's Testing status. Live Google sign-in needs deployment verification; automated tests use a local identity provider.
 
+Use the [Herdr integration](docs/herdr.md) to pick an enrolled remote and open its terminal in a local Herdr tab or split.
+
 `tentaicle-probe` remains an interactive message-only WebRTC experiment. The scoped-token registry and [terminal test](docs/terminal-test.md) remain available as an explicitly separate test mode. These test tokens do not work with the Google-authenticated coordinator.
 
 ## Registry and two-machine test
