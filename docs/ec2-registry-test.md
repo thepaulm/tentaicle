@@ -1,6 +1,6 @@
 # Test registry on EC2
 
-This deploys the scoped-token test registry for a two-machine experiment, using a private test CA. For the separate Google-authenticated coordinator with SQLite identities and browser enrollment, see [Google sign-in and remote enrollment](google-auth.md). Terraform and release deployment automation remain planned. To launch a chosen remote program in test mode, see [the terminal test](terminal-test.md). Update the coordinator and both peers from the latest archive for that feature; keep existing token and TLS files.
+This deploys the scoped-token test registry for a two-machine experiment, using a private test CA. For the separate Google-authenticated coordinator with SQLite identities and browser enrollment, see [Google sign-in and remote enrollment](google-auth.md). To launch a chosen remote program in test mode, see [the terminal test](terminal-test.md). Update the coordinator and both peers from the latest archive for that feature; keep existing token and TLS files.
 
 The commands below use an Ubuntu x86_64 instance in `us-west-2`, with the existing STUN/TURN server running separately. Use the `linux-arm64` archive instead for an arm64 instance. Go, Docker, and coturn are not needed on the registry host.
 
@@ -131,6 +131,17 @@ sudo journalctl -u tentaicle-probe-registry -n 30 --no-pager
 ```
 
 The health endpoint returns HTTP 200 with an empty body. It is not a browser dashboard. The authenticated WebSocket endpoint is `/v1/probe/signal`.
+
+For a persistent probe backend behind a reverse proxy, the [coordinator
+package](google-auth.md#prepare-the-coordinator-on-ubuntu) includes
+[`tentaicle-probe.service`](../deploy/systemd/tentaicle-probe.service).
+Install the unit and the server binary, and place the existing `registry.json`,
+`server.crt`, `server.key`, and `ca.crt` under `/var/lib/tentaicle/probe`.
+Make the directory mode 0700 and its files mode 0600, owned by the
+`tentaicle` system user. The unit serves TLS at `127.0.0.1:43816`. Configure
+the proxy to trust a copy of `ca.crt` and verify a name from the certificate's
+subject alternative names. If it includes the loopback IP, check the backend
+with `sudo curl --fail --cacert /var/lib/tentaicle/probe/ca.crt https://127.0.0.1:43816/healthz`.
 
 ## 5. Distribute each peer's files
 

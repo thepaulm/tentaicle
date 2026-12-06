@@ -1,0 +1,22 @@
+[Unit]
+Description=Tentaicle Google-authenticated registry
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=tentaicle
+Group=tentaicle
+WorkingDirectory=/var/lib/tentaicle/auth
+ExecStart=/opt/tentaicle/tentaicle-server serve --config /var/lib/tentaicle/auth/coordinator.json --state-dir /var/lib/tentaicle/auth/state --listen 127.0.0.1:43815
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tentaicle/auth/state
+
+[Install]
+WantedBy=multi-user.target

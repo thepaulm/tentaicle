@@ -1,0 +1,21 @@
+[Unit]
+Description=Tentaicle scoped-token probe registry
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=tentaicle
+Group=tentaicle
+WorkingDirectory=/var/lib/tentaicle/probe
+ExecStart=/opt/tentaicle/tentaicle-server probe --config /var/lib/tentaicle/probe/registry.json --listen 127.0.0.1:43816 --tls-cert /var/lib/tentaicle/probe/server.crt --tls-key /var/lib/tentaicle/probe/server.key
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

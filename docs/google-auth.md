@@ -36,14 +36,28 @@ from any other application's client.
 
 ## Prepare the coordinator on Ubuntu
 
-These examples assume the existing `tentaicle` service account and binaries in
-`/opt/tentaicle`. The agent itself runs as the interactive user's ordinary account.
+These examples assume a `tentaicle` system account with a matching group. The
+agent itself runs as the interactive user's ordinary account.
 
-Build the platform archives with `bash scripts/build-test-archives.sh`, transfer
-the Linux archive and `SHA256SUMS` using your existing SSH access, verify checksums,
-and install the updated binaries. See [the EC2 test guide](ec2-registry-test.md)
-for transfer and verification commands. Updating a binary does not update an
-already running process. Keep the working token registry available for rollback.
+From the repository root, build the coordinator deployment package with
+`./deploy/package.sh bin/deploy`. The script targets Linux amd64 by default.
+Set `GOARCH=arm64` for Graviton. It produces the standalone
+`tentaicle-server` executable and the `tentaicle.service` and
+`tentaicle-probe.service` systemd units. Build the CLI separately with
+`go build -o bin/tentaicle ./cmd/tentaicle` on each client platform, or use
+the [platform archives](ec2-registry-test.md#2-copy-the-existing-binaries).
+
+Transfer the coordinator package using your existing SSH access. As root on
+the coordinator, run these commands from the directory containing the transfer:
+
+```sh
+install -d -m 755 /opt/tentaicle
+install -m 755 tentaicle-server /opt/tentaicle/tentaicle-server.new
+mv -f /opt/tentaicle/tentaicle-server.new /opt/tentaicle/tentaicle-server
+install -m 644 tentaicle.service /etc/systemd/system/tentaicle-registry.service
+```
+
+Keep the working token registry available for rollback while migrating.
 
 As root on the coordinator:
 
@@ -105,36 +119,12 @@ Email changes do not transfer that identity to another Google account.
 Use a new loopback port, **43815**, while the interim TLS test backend remains on
 43816. Do not add an inbound security-group rule for either backend port.
 
-Create `/etc/systemd/system/tentaicle-registry.service`:
-
-```ini
-[Unit]
-Description=Tentaicle Google-authenticated registry
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=exec
-User=tentaicle
-Group=tentaicle
-WorkingDirectory=/var/lib/tentaicle/auth
-ExecStart=/opt/tentaicle/tentaicle-server serve --config /var/lib/tentaicle/auth/coordinator.json --state-dir /var/lib/tentaicle/auth/state --listen 127.0.0.1:43815
-Restart=on-failure
-RestartSec=3
-UMask=0077
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/tentaicle/auth/state
-
-[Install]
-WantedBy=multi-user.target
-```
+Enable the [packaged unit](../deploy/systemd/tentaicle.service) installed above.
 
 ```sh
 systemctl daemon-reload
-systemctl enable --now tentaicle-registry
+systemctl enable tentaicle-registry
+systemctl restart tentaicle-registry
 systemctl status tentaicle-registry --no-pager
 curl --fail http://127.0.0.1:43815/healthz
 ```
@@ -142,6 +132,12 @@ curl --fail http://127.0.0.1:43815/healthz
 The health check returns HTTP 200 with an empty body. `serve` refuses non-loopback
 listeners; Nginx terminates public HTTPS. The new backend does not depend on the
 test CA's seven-day certificate.
+
+For host replacement, preserve `/var/lib/tentaicle/auth`, including the
+signing key and identity database. Stop the coordinator before copying the
+directory, or use SQLite's online backup command for `registry.sqlite`. Keep
+the backup private and restore the files with service-user ownership, mode 0600
+for private files, and mode 0700 for private directories.
 
 ## Switch the Tentaicle Nginx listener
 
