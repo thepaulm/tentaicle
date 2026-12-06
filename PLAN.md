@@ -30,7 +30,7 @@ Provide these commands:
 | `tentaicle local new [--name <name>]` | Create a session on this machine’s agent and attach to it |
 | `tentaicle local sessions` | List this machine’s agent sessions |
 | `tentaicle local attach <session> [--takeover]` | Attach to a session on this machine’s agent |
-| `tentaicle agent enroll --name <name> --approver-email <email> [--replace]` | Approve enrollment through a browser and register this OS account; `--replace` supersedes an existing machine of that name |
+| `tentaicle agent enroll --name <name> [--replace]` | Use the signed-in account to approve enrollment through a browser and register this OS account; `--replace` supersedes an existing machine of that name |
 | `tentaicle agent run` | Run the foreground agent |
 | `tentaicle agent start [--inhibit-sleep]` / `stop` / `status` | Start the agent in the background, stop it, or report its state |
 | `tentaicle machine revoke <machine>` | Disable the machine’s credential and remote access |
@@ -93,7 +93,7 @@ Google sign-in is the identity used for both registry access and authorization t
 
 On the local desktop, `tentaicle login --registry https://registry.example.com` starts browser approval and automatically stores that client's revocable credential. Later `machines` and `connect` commands use the saved registry and credential without token-file arguments. Signing in on another desktop gives access to the same owned machines after approving that desktop; no per-remote key transfer or pairing is needed.
 
-On the remote, first startup with `tentaicle agent run --registry https://registry.example.com --name office-pc --approver-email you@example.com --program /bin/bash -- -l` initiates enrollment if no agent identity exists. Generate the key locally and display an approval URL and code. The user may open the URL on a different computer or phone, sign in with Google, confirm the code and machine name, and approve enrollment. Require the verified Google email to match the requested approver. Bind the approval transaction to that email, public key, and requested name; only the initiating process's separate secret polling token can retrieve its result. A browser approval code alone must never retrieve a device credential or authorize a different key. Keep `agent enroll --name <name> --approver-email <email>` available for explicit enrollment without starting the agent.
+On the remote, run `tentaicle login --registry https://registry.example.com` and approve that login. First startup with `tentaicle agent run --name office-pc --program /bin/bash -- -l` then uses the saved registry and verified Google account to initiate enrollment. Generate the key locally and display an approval URL and code. The user may open the URL on a different computer or phone, sign in with the same Google account, confirm the code and machine name, and approve enrollment. Bind the approval transaction to that account's email, public key, and requested name. Only the initiating process's separate secret polling token can retrieve its result. A browser approval code alone must never retrieve a device credential or authorize a different key. Keep `agent enroll` available without starting the agent, with explicit `--registry` and `--approver-email` flags for remotes without a client login.
 
 After approval, save the agent identity and assigned name locally. Subsequent startup reuses it without Google interaction, manual registry edits, or changing the account's OS hostname. An explicitly supplied name must match the enrolled identity; do not silently rename or replace a machine. A duplicate name requires explicit `--replace` enrollment and browser approval before revoking the old identity. A rejected or revoked identity must not trigger silent replacement or fall back to test credentials.
 
@@ -148,7 +148,7 @@ Session termination sends a graceful termination signal, then force-kills remain
 
 Run the agent as a background process, as tmux does; install no systemd units, LaunchAgents, or system services. The user logs in once and runs `tentaicle agent start`, which re-executes the binary in a new session (`setsid`) with no controlling terminal and standard streams redirected, so it survives SSH disconnect and logout. Go cannot safely `fork` without `exec`, so use re-execution rather than a classic double fork.
 
-- Hold an exclusive lock and PID file in the user’s state directory so only one agent runs per account; `agent stop` and `agent status` use it.
+- Hold an exclusive lock and PID file in each agent identity's state directory so only one process runs that identity; `agent stop` and `agent status` use it.
 - Write logs to a size-bounded, rotated file in the state directory with owner-only permissions.
 - The agent does not restart after a crash and does not start at boot; the user logs in and runs `agent start` again. Previous sessions are gone, as with any agent restart.
 - On Linux, logout survival requires logind’s `KillUserProcesses=no`, the default on most distributions. `agent start` and `tentaicle doctor` read the setting from logind and warn when it is enabled.

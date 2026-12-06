@@ -16,6 +16,7 @@ import (
 
 const accessLifetime = 5 * time.Minute
 const refreshLifetime = 30 * 24 * time.Hour
+const identityNameRequirements = "name must contain 1 to 64 letters, digits, dots, underscores, or hyphens, starting with a letter or digit"
 
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
@@ -52,20 +53,24 @@ func activeIdentity(ctx context.Context, q queryer, c registry.Credential) bool 
 	return false
 }
 func (s *Service) Authenticate(ctx context.Context, token string) (registry.Credential, error) {
+	return authenticate(ctx, s.Store.db, token)
+}
+
+func authenticate(ctx context.Context, q queryer, token string) (registry.Credential, error) {
 	c := registry.Credential{}
 	if len(token) < 32 || len(token) > 128 {
 		return c, ErrDenied
 	}
-	err := s.Store.db.QueryRowContext(ctx, "SELECT role,identity_id,user_id FROM access_tokens WHERE hash=? AND expires>?", hash(token), time.Now().Unix()).Scan(&c.Role, &c.ID, &c.User)
+	err := q.QueryRowContext(ctx, "SELECT role,identity_id,user_id FROM access_tokens WHERE hash=? AND expires>?", hash(token), time.Now().Unix()).Scan(&c.Role, &c.ID, &c.User)
 	if err != nil {
 		return c, ErrDenied
 	}
 	if c.Role == "agent" {
-		if err := s.Store.db.QueryRowContext(ctx, "SELECT name FROM agents WHERE id=?", c.ID).Scan(&c.Machine); err != nil {
+		if err := q.QueryRowContext(ctx, "SELECT name FROM agents WHERE id=?", c.ID).Scan(&c.Machine); err != nil {
 			return c, ErrDenied
 		}
 	}
-	if !s.Allowed(ctx, c) {
+	if !activeIdentity(ctx, q, c) {
 		return registry.Credential{}, ErrDenied
 	}
 	return c, nil

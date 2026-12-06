@@ -316,8 +316,28 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		respond(w, map[string]string{"lease": lease})
+	case "GET /v1/auth/account":
+		identity, ok := s.clientIdentity(w, r)
+		if !ok {
+			return
+		}
+		var email string
+		err := s.Store.db.QueryRowContext(r.Context(),
+			"SELECT email FROM users WHERE id=? AND enabled=1 AND issuer IS NOT NULL AND subject IS NOT NULL",
+			identity.User).Scan(&email)
+		if errors.Is(err, sql.ErrNoRows) {
+			deny(w, http.StatusForbidden)
+			return
+		}
+		if err != nil {
+			deny(w, http.StatusInternalServerError)
+			return
+		}
+		respond(w, map[string]string{"email": email})
 	case "GET /v1/auth/devices":
 		s.listDevices(w, r)
+	case "POST /v1/auth/users":
+		s.inviteUser(w, r)
 	case "POST /v1/auth/revoke":
 		s.revokeIdentity(w, r)
 	default:
@@ -346,6 +366,33 @@ func readJSON(w http.ResponseWriter, r *http.Request, out any) bool {
 func respond(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
+}
+
+func (s *Service) inviteUser(w http.ResponseWriter, r *http.Request) {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		deny(w, http.StatusUnauthorized)
+		return
+	}
+	var request struct {
+		Email string `json:"email"`
+	}
+	if !readJSON(w, r, &request) {
+		return
+	}
+	email, err := s.Store.inviteUser(r.Context(), token, request.Email)
+	switch {
+	case err == nil:
+		respond(w, map[string]string{"email": email})
+	case errors.Is(err, ErrDenied):
+		deny(w, http.StatusUnauthorized)
+	case errors.Is(err, errAdminNeeded):
+		deny(w, http.StatusForbidden)
+	case errors.Is(err, errInvalidEmail):
+		deny(w, http.StatusBadRequest)
+	default:
+		deny(w, http.StatusInternalServerError)
+	}
 }
 func deny(w http.ResponseWriter, status int) { http.Error(w, http.StatusText(status), status) }
 func (s *Service) clientIdentity(w http.ResponseWriter, r *http.Request) (registry.Credential, bool) {
@@ -389,7 +436,13 @@ func (s *Service) startGoogle(w http.ResponseWriter, r *http.Request) {
 	s.flows[hash(state)] = browserFlow{Cookie: hash(cookie), Nonce: nonce, Verifier: verifier, Approval: a.Hash, Expires: time.Now().Add(10 * time.Minute)}
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: "__Secure-tentaicle-oauth", Value: cookie, Path: "/v1/auth/google/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 600})
-	http.Redirect(w, r, s.oauth.AuthCodeURL(state, oauth2.SetAuthURLParam("nonce", nonce), oauth2.SetAuthURLParam("prompt", "select_account"), oauth2.S256ChallengeOption(verifier)), http.StatusSeeOther)
+	options := []oauth2.AuthCodeOption{oauth2.SetAuthURLParam("nonce", nonce), oauth2.S256ChallengeOption(verifier)}
+	if a.Kind == "agent" {
+		options = append(options, oauth2.SetAuthURLParam("login_hint", a.ApproverEmail))
+	} else {
+		options = append(options, oauth2.SetAuthURLParam("prompt", "select_account"))
+	}
+	http.Redirect(w, r, s.oauth.AuthCodeURL(state, options...), http.StatusSeeOther)
 }
 func (s *Service) googleCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")

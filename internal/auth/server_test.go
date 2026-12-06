@@ -220,6 +220,79 @@ func TestGoogleCallbackEnforcesOwnAllowListBeforeApproval(t *testing.T) {
 		t.Fatal("unapproved polling received credentials")
 	}
 }
+
+func TestAccountEmailRequiresAnAuthenticatedClient(t *testing.T) {
+	f := authFixture(t)
+	owner := f.user(t, "owner@example.test", "owner")
+	other := f.user(t, "other@example.test", "other")
+	client := approvedClient(t, f, owner, "desktop")
+	otherClient := approvedClient(t, f, other, "laptop")
+	agent, key := approvedAgent(t, f, owner, "office")
+	remote := agentAccess(t, f, agent.Agent, key)
+
+	for _, check := range []struct {
+		token, email string
+	}{
+		{"", ""},
+		{remote.Access, ""},
+		{client.Access, "owner@example.test"},
+		{otherClient.Access, "other@example.test"},
+	} {
+		req, err := http.NewRequestWithContext(f.ctx, http.MethodGet, f.http.URL+"/v1/auth/account", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if check.token != "" {
+			req.Header.Set("Authorization", "Bearer "+check.token)
+		}
+		result, err := f.http.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if check.email == "" {
+			result.Body.Close()
+			if result.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("non-client account lookup got HTTP %d", result.StatusCode)
+			}
+			continue
+		}
+		var reply map[string]string
+		err = json.NewDecoder(result.Body).Decode(&reply)
+		result.Body.Close()
+		if result.StatusCode != http.StatusOK || err != nil || reply["email"] != check.email {
+			t.Fatalf("account lookup got HTTP %d, email %q, error %v", result.StatusCode, reply["email"], err)
+		}
+	}
+}
+
+func TestGoogleEnrollmentReusesTheIntendedBrowserAccount(t *testing.T) {
+	f := authFixture(t)
+	const email = "owner@example.test"
+	f.user(t, email, "owner")
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct {
+		approval     PendingApproval
+		prompt, hint string
+	}{
+		{pendingFor(t, f, "client", "desktop", "", nil, false), "select_account", ""},
+		{pendingFor(t, f, "agent", "office", email, pub, false), "", email},
+	} {
+		response := f.postForm(t, "/v1/auth/google/start", url.Values{"code": {check.approval.Code}}, f.http.URL)
+		response.Body.Close()
+		redirect, err := url.Parse(response.Header.Get("Location"))
+		if response.StatusCode != http.StatusSeeOther || err != nil {
+			t.Fatalf("expected a Google redirect, got status %d, %v", response.StatusCode, err)
+		}
+		query := redirect.Query()
+		if query.Get("prompt") != check.prompt || query.Get("login_hint") != check.hint {
+			t.Fatal("Google redirect did not preserve the expected account selection behavior")
+		}
+	}
+}
+
 func TestAgentEnrollmentRequiresNamedGoogleApprover(t *testing.T) {
 	f := authFixture(t)
 	alice := f.user(t, "alice@example.test", "alice")

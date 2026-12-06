@@ -17,7 +17,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var ErrDenied = errors.New("access denied")
+var (
+	ErrDenied       = errors.New("access denied")
+	errInvalidEmail = errors.New("enter a valid email address")
+	errAdminNeeded  = errors.New("administrator access required")
+)
 
 type Store struct{ db *sql.DB }
 type queryer interface {
@@ -67,11 +71,16 @@ func OpenStore(path string) (*Store, error) {
 		}
 		switch version {
 		case 1:
-			_, err := tx.Exec(`ALTER TABLE approvals ADD COLUMN approver_email TEXT NOT NULL DEFAULT '';
-				DELETE FROM approvals WHERE kind='agent' AND status!='complete';
-				UPDATE schema_version SET version=2;`)
-			return err
+			if _, err := tx.Exec(`ALTER TABLE approvals ADD COLUMN approver_email TEXT NOT NULL DEFAULT '';
+				DELETE FROM approvals WHERE kind='agent' AND status!='complete';`); err != nil {
+				return err
+			}
+			fallthrough
 		case 2:
+			_, err := tx.Exec(`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0 CHECK(is_admin IN (0,1));
+				UPDATE schema_version SET version=3;`)
+			return err
+		case 3:
 			return nil
 		default:
 			return errors.New("unsupported registry schema version")
@@ -138,7 +147,7 @@ func normalizeEmail(email string) (string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	a, err := mail.ParseAddress(email)
 	if err != nil || a.Address != email || len(email) > 254 {
-		return "", errors.New("enter a valid email address")
+		return "", errInvalidEmail
 	}
 	return email, nil
 }
@@ -148,16 +157,62 @@ func (s *Store) AddUser(ctx context.Context, email string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, "INSERT INTO users(id,email) VALUES(?,?) ON CONFLICT(email) DO UPDATE SET enabled=1", randomToken(), email)
+	return addUser(ctx, s.db, email)
+}
+
+func addUser(ctx context.Context, q queryer, email string) error {
+	_, err := q.ExecContext(ctx, "INSERT INTO users(id,email) VALUES(?,?) ON CONFLICT(email) DO UPDATE SET enabled=1", randomToken(), email)
 	return err
 }
+
+func (s *Store) GrantAdmin(ctx context.Context, email string) error {
+	email, err := normalizeEmail(email)
+	if err != nil {
+		return err
+	}
+	result, err := s.db.ExecContext(ctx, "UPDATE users SET is_admin=1 WHERE email=? AND enabled=1", email)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return errors.New("add the user before granting administrator access")
+	}
+	return nil
+}
+
+func (s *Store) inviteUser(ctx context.Context, token, email string) (string, error) {
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		identity, err := authenticate(ctx, tx, token)
+		if err != nil || identity.Role != "client" {
+			return ErrDenied
+		}
+		var admin bool
+		if err := tx.QueryRowContext(ctx, "SELECT is_admin FROM users WHERE id=?", identity.User).Scan(&admin); err != nil {
+			return err
+		}
+		if !admin {
+			return errAdminNeeded
+		}
+		email, err = normalizeEmail(email)
+		if err != nil {
+			return err
+		}
+		return addUser(ctx, tx, email)
+	})
+	return email, err
+}
+
 func (s *Store) RemoveUser(ctx context.Context, user string) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		var id string
 		if err := tx.QueryRowContext(ctx, "SELECT id FROM users WHERE id=? OR email=?", user, strings.ToLower(user)).Scan(&id); err != nil {
 			return errors.New("user not found")
 		}
-		for _, stmt := range []string{"UPDATE users SET enabled=0 WHERE id=?", "UPDATE devices SET revoked=1 WHERE user_id=?", "UPDATE agents SET revoked=1 WHERE user_id=?"} {
+		for _, stmt := range []string{"UPDATE users SET enabled=0,is_admin=0 WHERE id=?", "UPDATE devices SET revoked=1 WHERE user_id=?", "UPDATE agents SET revoked=1 WHERE user_id=?"} {
 			if _, err := tx.ExecContext(ctx, stmt, id); err != nil {
 				return err
 			}
@@ -168,11 +223,11 @@ func (s *Store) RemoveUser(ctx context.Context, user string) error {
 
 type User struct {
 	ID, Email, Issuer, Subject string
-	Enabled                    bool
+	Enabled, Admin             bool
 }
 
 func (s *Store) Users(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id,email,COALESCE(issuer,''),COALESCE(subject,''),enabled FROM users ORDER BY email")
+	rows, err := s.db.QueryContext(ctx, "SELECT id,email,COALESCE(issuer,''),COALESCE(subject,''),enabled,is_admin FROM users ORDER BY email")
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +235,7 @@ func (s *Store) Users(ctx context.Context) ([]User, error) {
 	result := []User{}
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Issuer, &u.Subject, &u.Enabled); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Issuer, &u.Subject, &u.Enabled, &u.Admin); err != nil {
 			return nil, err
 		}
 		result = append(result, u)

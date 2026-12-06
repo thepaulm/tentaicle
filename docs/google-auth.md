@@ -114,6 +114,26 @@ runuser -u tentaicle -- /opt/tentaicle/tentaicle-server users list \
 The entry binds to Google's issuer and stable account subject on first login.
 Email changes do not transfer that identity to another Google account.
 
+### Invite users as a registry administrator
+
+On the coordinator, grant administrator access to an enabled Google account
+using its email:
+
+```sh
+runuser -u tentaicle -- /opt/tentaicle/tentaicle-server users grant-admin \
+  --state-dir /var/lib/tentaicle/auth/state admin@example.com
+```
+
+From a desktop signed in as that administrator, add a Google account:
+
+```sh
+./tentaicle users add person@example.com
+```
+
+The person can then sign in and enroll their own remotes. This command
+enables ordinary user access. Grant administrator access on the coordinator.
+Use `tentaicle-server users list` to see which accounts have the role.
+
 ## Start alongside the test backend
 
 Use a new loopback port, **43815**, while the interim TLS test backend remains on
@@ -187,25 +207,34 @@ The CLI prints a URL and code. Open the URL, enter the code, sign in with the
 allow-listed Google account, check the device label and code, and click Approve.
 The CLI saves its identity automatically; no token or CA file is transferred.
 
-On the remote, as the account whose shell you want to expose:
+On the remote, run the same login as the OS account whose shell you want to
+expose. After approving the login in your browser, start the named agent:
 
 ```sh
 unset TENTAICLE_TOKEN_FILE TENTAICLE_REGISTRY_CA
-./tentaicle agent run \
-  --registry https://registry.example.com:43817 \
-  --name office-pc --approver-email you@example.com --program /bin/bash -- -l
+./tentaicle login --registry https://registry.example.com:43817
+./tentaicle agent run --name office-pc --program /bin/bash -- -l
 ```
 
-Use the email of the allow-listed Google account that should own the remote. The
-coordinator checks the verified address before displaying the approval button.
-If you select the wrong Google account, reopen the approval page and use the
-same code with the intended account before the code expires.
+On first enrollment, the agent uses the saved login for the registry and asks
+that registry which Google account is signed in. The coordinator checks that
+account during browser approval. If you select the wrong Google account,
+reopen the approval page and use the same code with the intended account before
+the code expires.
 
 First startup generates an Ed25519 key locally and prints another approval URL
-and code. You can approve it in the desktop's browser. Check the Google account,
-machine name, and code before approval. Only the public key is enrolled; the
-private key remains on the remote. The agent then waits for a connection.
-`agent enroll --name office-pc --approver-email you@example.com` is also available without starting a program.
+and code. Open it in the same browser you used for login so Google can reuse
+your session. Check the Google account, machine name, and code before approval.
+The coordinator enrolls the public key. The private key stays on the remote.
+The agent then waits for a connection.
+`agent enroll --name office-pc` enrolls without starting a program. For a remote
+where you want to store only its agent identity, use the explicit enrollment
+flags:
+
+```sh
+./tentaicle agent enroll --registry https://registry.example.com:43817 \
+  --name office-pc --approver-email you@example.com
+```
 
 On the desktop, using the saved registry and identity:
 
@@ -215,14 +244,17 @@ On the desktop, using the saved registry and identity:
 ```
 
 Ctrl-B then `d` detaches without exiting the remote shell. Reconnect with the same
-command. Later agent starts reuse the saved registry and name:
+command. Later agent starts reuse the saved identity for the chosen name:
 
 ```sh
-./tentaicle agent run --program /bin/bash -- -l
+./tentaicle agent run --name office-pc --program /bin/bash -- -l
 ```
 
-An explicitly supplied startup name must match enrollment. To replace an
-existing machine, use `agent enroll --name office-pc --approver-email you@example.com --replace` and explicitly
+Each name has its own local agent identity. Use different names to run
+multiple agents under one OS account. With one saved default identity,
+`agent run` can infer the name. With several, supply `--name`.
+To replace an existing machine, use
+`agent enroll --name office-pc --replace` and explicitly
 approve the replacement warning. Rejected or revoked identities do not fall back
 to test tokens or silently enroll again.
 
@@ -233,9 +265,15 @@ Restart those requests with the intended email. Already enrolled agents can
 reconnect using their saved identity.
 
 Identities are owner-only files under `~/.local/state/tentaicle` on Linux, or
-`~/Library/Application Support/tentaicle` on macOS. `--state-dir` supports an
-explicit separate private directory; an identity cannot silently change registry.
-Clients and agents use separate files, so both can run under one desktop account.
+`~/Library/Application Support/tentaicle` on macOS. New agent identities
+use separate directories under `agents/`. Existing identities in the original
+default location still work when their name is selected. `--state-dir` overrides
+the automatic selection.
+
+An agent identity stores the registry URL, machine name, approver, private
+signing key, enrollment information, and cached authentication credentials.
+Keep it across program exit and agent restart so the agent can reconnect
+using its enrolled key. Terminal history stays in memory while the agent runs.
 
 ## Revocation, lifetimes, and limits
 

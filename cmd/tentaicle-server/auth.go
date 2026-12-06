@@ -53,7 +53,7 @@ func authenticatedCommand(args []string) error {
 	subcommand := ""
 	if command == "users" {
 		if len(args) == 0 {
-			return errors.New("usage: tentaicle-server users add|list|remove --state-dir <directory> [user]")
+			return errors.New("usage: tentaicle-server users add|list|remove|grant-admin --state-dir <directory> [user]")
 		}
 		subcommand = args[0]
 		args = args[1:]
@@ -82,6 +82,11 @@ func authenticatedCommand(args []string) error {
 				return errors.New("users add requires an email address after flags")
 			}
 			return store.AddUser(ctx, flags.Arg(0))
+		case "grant-admin":
+			if flags.NArg() != 1 {
+				return errors.New("users grant-admin requires an email address after flags")
+			}
+			return store.GrantAdmin(ctx, flags.Arg(0))
 		case "remove":
 			if flags.NArg() != 1 {
 				return errors.New("users remove requires a user ID or email after flags")
@@ -95,9 +100,9 @@ func authenticatedCommand(args []string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Println("ID\tEMAIL\tENABLED\tGOOGLE_BOUND")
+			fmt.Println("ID\tEMAIL\tENABLED\tGOOGLE_BOUND\tADMIN")
 			for _, u := range users {
-				fmt.Printf("%s\t%s\t%t\t%t\n", u.ID, u.Email, u.Enabled, u.Subject != "")
+				fmt.Printf("%s\t%s\t%t\t%t\t%t\n", u.ID, u.Email, u.Enabled, u.Subject != "", u.Admin)
 			}
 			return nil
 		default:

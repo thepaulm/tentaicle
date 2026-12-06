@@ -239,7 +239,7 @@ func (c *Client) Request(ctx context.Context, method, path, bearer string, in, o
 
 func (c *Client) Approval(ctx context.Context, name, approverEmail string, replace bool, output io.Writer) error {
 	if !validName(name) {
-		return errors.New("name must contain 1 to 64 letters, digits, dots, underscores, or hyphens, starting with a letter or digit")
+		return errors.New(identityNameRequirements)
 	}
 	if c.Role == "agent" {
 		email, err := normalizeEmail(approverEmail)
@@ -396,6 +396,18 @@ func (c *Client) Authenticated(ctx context.Context, method, path string, in, out
 	}
 	return c.Request(ctx, method, path, access, in, out)
 }
+
+// SignedInEmail returns the email attached to the verified registry account.
+func (c *Client) SignedInEmail(ctx context.Context) (string, error) {
+	var reply struct {
+		Email string `json:"email"`
+	}
+	if err := c.Authenticated(ctx, http.MethodGet, "/v1/auth/account", nil, &reply); err != nil {
+		return "", err
+	}
+	return normalizeEmail(reply.Email)
+}
+
 func (c *Client) Enrolled(ctx context.Context, name, approverEmail string) (bool, error) {
 	state, err := LoadState(c.Dir, c.Role)
 	if errors.Is(err, os.ErrNotExist) {

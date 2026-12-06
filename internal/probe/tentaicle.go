@@ -25,10 +25,12 @@ const tentaicleUsage = `usage: tentaicle login [flags]
        tentaicle devices [flags]
        tentaicle device revoke [flags] <device-id>
        tentaicle machine revoke [flags] <machine>
+       tentaicle users add [flags] <google-email>
 
 shared flags: --registry <https-origin> --state-dir <private-directory>
 agent flags: --name <machine> --program <executable> [--replace]
-first Google agent enrollment and replacement: --approver-email <email>
+Google agent identities are saved separately by machine name.
+Google agent enrollment uses your saved login, or accepts --registry and --approver-email.
 test mode only: --token-file <file> --registry-ca <file>
 terminal keys: Ctrl-B then d detaches; Ctrl-B then r redraws
 `
@@ -60,7 +62,7 @@ func Tentaicle(args []string) int {
 func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) error {
 	command := args[0]
 	args = args[1:]
-	if command == "agent" || command == "device" || command == "machine" {
+	if command == "agent" || command == "device" || command == "machine" || command == "users" {
 		if len(args) == 0 {
 			return errors.New(tentaicleUsage)
 		}
@@ -68,7 +70,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		args = args[1:]
 	}
 	switch command {
-	case "login", "logout", "agent run", "agent enroll", "machines", "connect", "devices", "device revoke", "machine revoke":
+	case "login", "logout", "agent run", "agent enroll", "machines", "connect", "devices", "device revoke", "machine revoke", "users add":
 	default:
 		return errors.New("unknown tentaicle command")
 	}
@@ -80,7 +82,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	relay := flags.Bool("relay-only", false, "require a TURN relay connection")
 	name := flags.String("name", "", "machine name or login device label")
 	program := flags.String("program", "", "program to run on this agent, e.g. /bin/bash")
-	approver := flags.String("approver-email", "", "allow-listed Google email required to approve this agent enrollment")
+	approver := flags.String("approver-email", "", "Google email to approve this agent enrollment (defaults to the signed-in account)")
 	replace := flags.Bool("replace", false, "explicitly replace a machine after browser approval")
 	jsonOutput := flags.Bool("json", false, "output listings as JSON")
 	if err := flags.Parse(args); err != nil {
@@ -99,11 +101,16 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	if *replace && !agent {
 		return errors.New("--replace is only valid for agent enrollment")
 	}
-	if (command == "connect" || command == "device revoke" || command == "machine revoke") && flags.NArg() != 1 {
-		return errors.New("command requires one target; put flags before the target")
-	}
-	if command != "agent run" && command != "connect" && command != "device revoke" && command != "machine revoke" && flags.NArg() != 0 {
-		return errors.New("unexpected positional arguments")
+	switch command {
+	case "connect", "device revoke", "machine revoke", "users add":
+		if flags.NArg() != 1 {
+			return errors.New("command requires one target; put flags before the target")
+		}
+	case "agent run":
+	default:
+		if flags.NArg() != 0 {
+			return errors.New("unexpected positional arguments")
+		}
 	}
 	selectedProgram := terminal.Program{Path: *program, Args: flags.Args()}
 	if command == "agent run" {
@@ -117,7 +124,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	options := registryOptions{origin: *origin, tokenFile: *token, caFile: *ca, relay: *relay, json: *jsonOutput, terminal: true, program: selectedProgram}
 	if *token != "" {
 		if command != "agent run" && command != "connect" && command != "machines" {
-			return errors.New("login and enrollment cannot use test tokens; unset TENTAICLE_TOKEN_FILE and omit --token-file")
+			return errors.New("this command requires Google sign-in; unset TENTAICLE_TOKEN_FILE and omit --token-file")
 		}
 		if *replace {
 			return errors.New("test credentials do not support enrollment replacement")
@@ -133,8 +140,30 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		}
 	} else {
 		role := "client"
+		loginDir := *stateDir
 		if agent {
 			role = "agent"
+			if loginDir == "" {
+				dir, err := auth.DefaultStateDir()
+				if err != nil {
+					return err
+				}
+				loginDir = dir
+			}
+			if *stateDir == "" {
+				dir, err := auth.DefaultAgentStateDir(*name)
+				if err != nil {
+					return err
+				}
+				*stateDir = dir
+			}
+			if *origin == "" {
+				address, err := savedAgentRegistry(*stateDir, loginDir)
+				if err != nil {
+					return err
+				}
+				*origin = address
+			}
 		}
 		client, err := auth.NewClient(*origin, *stateDir, role, *ca)
 		if err != nil {
@@ -151,6 +180,19 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			return client.Approval(ctx, label, "", false, os.Stderr)
 		case "logout":
 			return client.Logout(ctx)
+		case "users add":
+			var result struct {
+				Email string `json:"email"`
+			}
+			err := client.Authenticated(ctx, http.MethodPost, "/v1/auth/users", map[string]string{"email": flags.Arg(0)}, &result)
+			if errors.Is(err, auth.ErrDenied) {
+				return errors.New("sign in with a registry administrator's Google account to add users")
+			}
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Enabled %s\n", result.Email)
+			return nil
 		case "devices":
 			var devices []auth.Device
 			if err := client.Authenticated(ctx, http.MethodGet, "/v1/auth/devices", nil, &devices); err != nil {
@@ -189,7 +231,15 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 				return err
 			}
 			if !enrolled || *replace {
-				if err := client.Approval(ctx, machine, *approver, *replace, os.Stderr); err != nil {
+				email := *approver
+				if email == "" {
+					var err error
+					email, err = signedInApprover(ctx, loginDir, client.Origin, *ca)
+					if err != nil {
+						return err
+					}
+				}
+				if err := client.Approval(ctx, machine, email, *replace, os.Stderr); err != nil {
 					return err
 				}
 			}
@@ -206,4 +256,35 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		options.machine = flags.Arg(0)
 	}
 	return runRegistry(ctx, options, logger)
+}
+
+func savedAgentRegistry(agentDir, loginDir string) (string, error) {
+	saved, err := auth.LoadState(agentDir, "agent")
+	if err == nil {
+		return saved.Origin, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	saved, err = auth.LoadState(loginDir, "client")
+	if errors.Is(err, os.ErrNotExist) || (err == nil && saved.ID == "") {
+		return "", errors.New("run tentaicle login --registry before enrolling, or supply --registry and --approver-email")
+	}
+	return saved.Origin, err
+}
+
+func signedInApprover(ctx context.Context, loginDir, origin, ca string) (string, error) {
+	client, err := auth.NewClient("", loginDir, "client", ca)
+	if err != nil {
+		return "", fmt.Errorf("load the login for agent enrollment (run tentaicle login, or supply --approver-email): %w", err)
+	}
+	defer client.Close()
+	if client.Origin != origin {
+		return "", fmt.Errorf("sign in to %s or supply --approver-email for this registry", origin)
+	}
+	email, err := client.SignedInEmail(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read the signed-in Google account (run tentaicle login again if needed): %w", err)
+	}
+	return email, nil
 }
