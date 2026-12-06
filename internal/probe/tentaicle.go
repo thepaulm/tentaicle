@@ -28,6 +28,7 @@ const tentaicleUsage = `usage: tentaicle login [flags]
 
 shared flags: --registry <https-origin> --state-dir <private-directory>
 agent flags: --name <machine> --program <executable> [--replace]
+first Google agent enrollment and replacement: --approver-email <email>
 test mode only: --token-file <file> --registry-ca <file>
 terminal keys: Ctrl-B then d detaches; Ctrl-B then r redraws
 `
@@ -79,6 +80,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	relay := flags.Bool("relay-only", false, "require a TURN relay connection")
 	name := flags.String("name", "", "machine name or login device label")
 	program := flags.String("program", "", "program to run on this agent, e.g. /bin/bash")
+	approver := flags.String("approver-email", "", "allow-listed Google email required to approve this agent enrollment")
 	replace := flags.Bool("replace", false, "explicitly replace a machine after browser approval")
 	jsonOutput := flags.Bool("json", false, "output listings as JSON")
 	if err := flags.Parse(args); err != nil {
@@ -88,6 +90,9 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		return err
 	}
 	agent := command == "agent run" || command == "agent enroll"
+	if *approver != "" && (!agent || *token != "") {
+		return errors.New("--approver-email is only valid for Google agent enrollment")
+	}
 	if !agent && *program != "" {
 		return errors.New("--program is selected on the remote agent")
 	}
@@ -143,7 +148,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			if label == "" {
 				label = auth.SafeDeviceName()
 			}
-			return client.Approval(ctx, label, false, os.Stderr)
+			return client.Approval(ctx, label, "", false, os.Stderr)
 		case "logout":
 			return client.Logout(ctx)
 		case "devices":
@@ -175,12 +180,16 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 					machine = auth.SafeDeviceName()
 				}
 			}
-			enrolled, err := client.Enrolled(ctx, machine)
+			savedApprover := *approver
+			if *replace {
+				savedApprover = ""
+			}
+			enrolled, err := client.Enrolled(ctx, machine, savedApprover)
 			if err != nil {
 				return err
 			}
 			if !enrolled || *replace {
-				if err := client.Approval(ctx, machine, *replace, os.Stderr); err != nil {
+				if err := client.Approval(ctx, machine, *approver, *replace, os.Stderr); err != nil {
 					return err
 				}
 			}

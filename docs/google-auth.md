@@ -197,14 +197,19 @@ On the remote, as the account whose shell you want to expose:
 unset TENTAICLE_TOKEN_FILE TENTAICLE_REGISTRY_CA
 ./tentaicle agent run \
   --registry https://registry.example.com:43817 \
-  --name office-pc --program /bin/bash -- -l
+  --name office-pc --approver-email you@example.com --program /bin/bash -- -l
 ```
+
+Use the email of the allow-listed Google account that should own the remote. The
+coordinator checks the verified address before displaying the approval button.
+If you select the wrong Google account, reopen the approval page and use the
+same code with the intended account before the code expires.
 
 First startup generates an Ed25519 key locally and prints another approval URL
 and code. You can approve it in the desktop's browser. Check the Google account,
 machine name, and code before approval. Only the public key is enrolled; the
 private key remains on the remote. The agent then waits for a connection.
-`agent enroll --name office-pc` is also available without starting a program.
+`agent enroll --name office-pc --approver-email you@example.com` is also available without starting a program.
 
 On the desktop, using the saved registry and identity:
 
@@ -221,9 +226,15 @@ command. Later agent starts reuse the saved registry and name:
 ```
 
 An explicitly supplied startup name must match enrollment. To replace an
-existing machine, use `agent enroll --name office-pc --replace` and explicitly
+existing machine, use `agent enroll --name office-pc --approver-email you@example.com --replace` and explicitly
 approve the replacement warning. Rejected or revoked identities do not fall back
 to test tokens or silently enroll again.
+
+When upgrading, install the updated coordinator first, then update the agent
+binary before creating or replacing an enrollment. The first database open with
+the updated server invalidates unfinished agent enrollments from older versions.
+Restart those requests with the intended email. Already enrolled agents can
+reconnect using their saved identity.
 
 Identities are owner-only files under `~/.local/state/tentaicle` on Linux, or
 `~/Library/Application Support/tentaicle` on macOS. `--state-dir` supports an

@@ -427,19 +427,27 @@ func (s *Service) googleCallback(w http.ResponseWriter, r *http.Request) {
 		deny(w, http.StatusForbidden)
 		return
 	}
-	// This policy check precedes browser approval tickets and all credentials.
-	user, err := s.Store.acceptIdentity(ctx, identity.Identity)
-	if err != nil {
-		deny(w, http.StatusForbidden)
-		return
-	}
 	a, err := readApproval(ctx, s.Store.db, "poll_hash", flow.Approval)
 	if err != nil || a.Status != "pending" {
 		deny(w, http.StatusForbidden)
 		return
 	}
+	if a.Kind == "agent" && (a.ApproverEmail == "" || !strings.EqualFold(identity.Identity.Email, a.ApproverEmail)) {
+		s.render(w, http.StatusForbidden, pageData{Title: "Account cannot approve this enrollment", Message: "Open the approval page again and sign in with the Google account specified on the remote."})
+		return
+	}
+	// Check allow-list membership and stable Google subject before issuing a ticket.
+	user, err := s.Store.acceptIdentity(ctx, identity.Identity)
+	if err != nil {
+		deny(w, http.StatusForbidden)
+		return
+	}
 	oldAgent := ""
 	if a.Kind == "agent" {
+		if a.User != user {
+			deny(w, http.StatusForbidden)
+			return
+		}
 		err := s.Store.db.QueryRowContext(ctx, "SELECT id FROM agents WHERE user_id=? AND name=? AND revoked=0", user, a.Name).Scan(&oldAgent)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			deny(w, http.StatusInternalServerError)
@@ -514,6 +522,11 @@ type pageData struct {
 var approvalPage = template.Must(template.New("approval").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>{{.Title}}</title><body><main><h1>{{.Title}}</h1>{{if .Message}}<p>{{.Message}}</p>{{end}}{{if .EnterCode}}<form method="post" action="/v1/auth/google/start"><label>Code shown by Tentaicle <input name="code" required maxlength="16" autocomplete="off"></label><button type="submit">Sign in with Google</button></form>{{end}}{{if .Ticket}}<p>Signed in as {{.Email}}</p><p>Approve {{.Kind}} <strong>{{.Name}}</strong> with code <strong>{{.Code}}</strong>?</p>{{if .Fingerprint}}<p>Machine key fingerprint: <code>{{.Fingerprint}}</code></p>{{end}}{{if .Replacing}}<p><strong>This replaces the existing machine and revokes its access.</strong></p>{{end}}<p>Approve only if you started this request and the name and code match your terminal.</p><form method="post" action="/v1/auth/approve"><input type="hidden" name="ticket" value="{{.Ticket}}"><button type="submit">Approve</button></form>{{end}}</main></body></html>`))
 
 func (s *Service) render(w http.ResponseWriter, status int, data pageData) {
+	if data.EnterCode || data.Ticket != "" {
+		// Browsers send Origin: null on form POSTs under no-referrer.
+		// strict-origin preserves the origin check and omits callback query data.
+		w.Header().Set("Referrer-Policy", "strict-origin")
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	approvalPage.Execute(w, data)

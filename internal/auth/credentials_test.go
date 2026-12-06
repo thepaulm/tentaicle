@@ -14,7 +14,7 @@ import (
 
 func approvedClient(t *testing.T, f *testAuth, user, name string) Tokens {
 	t.Helper()
-	p := pendingFor(t, f, "client", name, nil, false)
+	p := pendingFor(t, f, "client", name, "", nil, false)
 	if err := f.s.Approve(f.ctx, hash(p.PollToken), user, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,11 @@ func approvedAgent(t *testing.T, f *testAuth, user, name string) (Tokens, ed2551
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := pendingFor(t, f, "agent", name, pub, false)
+	var email string
+	if err := f.s.Store.db.QueryRowContext(f.ctx, "SELECT email FROM users WHERE id=?", user).Scan(&email); err != nil {
+		t.Fatal(err)
+	}
+	p := pendingFor(t, f, "agent", name, email, pub, false)
 	if err := f.s.Approve(f.ctx, hash(p.PollToken), user, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -148,11 +152,11 @@ func TestReplacementNeedsExplicitApprovalAndRevokesOldAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := pendingFor(t, f, "agent", "office", pub, false)
+	p := pendingFor(t, f, "agent", "office", "alice@example.test", pub, false)
 	if err := f.s.Approve(f.ctx, hash(p.PollToken), user, old.Agent); err == nil {
 		t.Fatal("name collision silently replaced a machine")
 	}
-	p = pendingFor(t, f, "agent", "office", pub, true)
+	p = pendingFor(t, f, "agent", "office", "alice@example.test", pub, true)
 	if err := f.s.Approve(f.ctx, hash(p.PollToken), user, old.Agent); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +230,7 @@ func TestGrantsAndLeasesAreBoundAndRevocable(t *testing.T) {
 func TestApprovalAndGrantExpiry(t *testing.T) {
 	f := authFixture(t)
 	user := f.user(t, "alice@example.test", "alice")
-	p := pendingFor(t, f, "client", "desktop", nil, false)
+	p := pendingFor(t, f, "client", "desktop", "", nil, false)
 	if _, err := f.s.Store.db.ExecContext(f.ctx, "UPDATE approvals SET expires=?", time.Now().Add(-time.Minute).Unix()); err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -164,9 +165,9 @@ func (f *testAuth) browserCallback(t *testing.T, p PendingApproval, email, subje
 	}
 	return res
 }
-func pendingFor(t *testing.T, f *testAuth, kind, name string, pub []byte, replace bool) PendingApproval {
+func pendingFor(t *testing.T, f *testAuth, kind, name, approverEmail string, pub []byte, replace bool) PendingApproval {
 	t.Helper()
-	p, err := f.s.CreateApproval(f.ctx, ApprovalRequest{Kind: kind, Name: name, PublicKey: pub, Replace: replace})
+	p, err := f.s.CreateApproval(f.ctx, ApprovalRequest{Kind: kind, Name: name, ApproverEmail: approverEmail, PublicKey: pub, Replace: replace})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +209,7 @@ func (f *testAuth) assertNoIdentities(t *testing.T) {
 
 func TestGoogleCallbackEnforcesOwnAllowListBeforeApproval(t *testing.T) {
 	f := authFixture(t)
-	p := pendingFor(t, f, "client", "desktop", nil, false)
+	p := pendingFor(t, f, "client", "desktop", "", nil, false)
 	res := f.browserCallback(t, p, "stranger@example.test", "stranger", nil)
 	res.Body.Close()
 	if res.StatusCode != 403 {
@@ -219,6 +220,90 @@ func TestGoogleCallbackEnforcesOwnAllowListBeforeApproval(t *testing.T) {
 		t.Fatal("unapproved polling received credentials")
 	}
 }
+func TestAgentEnrollmentRequiresNamedGoogleApprover(t *testing.T) {
+	f := authFixture(t)
+	alice := f.user(t, "alice@example.test", "alice")
+	bob := f.user(t, "bob@example.test", "bob")
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, email := range []string{"", "invalid"} {
+		if _, err := f.s.CreateApproval(f.ctx, ApprovalRequest{Kind: "agent", Name: "office", PublicKey: pub, ApproverEmail: email}); err == nil {
+			t.Fatalf("accepted agent approver %q", email)
+		}
+	}
+	p := pendingFor(t, f, "agent", "office", " Alice@Example.Test ", pub, false)
+	for _, account := range []struct{ email, subject string }{
+		{"bob@example.test", "bob"},   // Different allow-listed account.
+		{"alice@example.test", "bob"}, // An existing subject now claiming the intended email.
+	} {
+		res := f.browserCallback(t, p, account.email, account.subject, nil)
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("wrong approver got HTTP %d", res.StatusCode)
+		}
+		f.assertNoIdentities(t)
+	}
+	if err := f.s.Approve(f.ctx, hash(p.PollToken), bob, ""); err == nil {
+		t.Fatal("wrong account committed approval")
+	}
+	if _, status, err := f.s.Poll(f.ctx, p.PollToken); err != nil || status != "pending" {
+		t.Fatal("wrong account consumed the code")
+	}
+
+	ticket := ticketFrom(t, f.browserCallback(t, p, "ALICE@example.test", "alice", nil))
+	res := f.postForm(t, "/v1/auth/approve", url.Values{"ticket": {ticket}}, f.http.URL)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("intended approver got HTTP %d", res.StatusCode)
+	}
+	tokens, status, err := f.s.Poll(f.ctx, p.PollToken)
+	if err != nil || status != "approved" || tokens.User != alice || tokens.Agent == "" {
+		t.Fatal("enrollment was not issued to the intended owner")
+	}
+}
+
+func TestUpgradeInvalidatesUnboundAgentRequests(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "registry.sqlite")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ kind, status string }{
+		{"agent", "pending"}, {"agent", "approved"}, {"agent", "complete"}, {"client", "pending"},
+	} {
+		id := row.kind + row.status
+		if _, err := db.Exec(`INSERT INTO approvals(poll_hash,code,kind,status,name,public_key,replace_existing,expires)
+			VALUES(?,?,?,?,?,X'',0,?)`, id, id, row.kind, row.status, "desktop", time.Now().Add(time.Minute).Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, id := range []string{"agentpending", "agentapproved", "agentcomplete", "clientpending"} {
+		_, err := readApproval(context.Background(), s.db, "poll_hash", id)
+		wantFound := id == "agentcomplete" || id == "clientpending"
+		if (err == nil) != wantFound {
+			t.Fatalf("unexpected migration result for %s: %v", id, err)
+		}
+	}
+}
+
 func TestGoogleCallbackRejectsInvalidIdentity(t *testing.T) {
 	f := authFixture(t)
 	if err := f.s.Store.AddUser(f.ctx, "alice@example.test"); err != nil {
@@ -234,7 +319,7 @@ func TestGoogleCallbackRejectsInvalidIdentity(t *testing.T) {
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			p := pendingFor(t, f, "client", "desktop", nil, false)
+			p := pendingFor(t, f, "client", "desktop", "", nil, false)
 			res := f.browserCallback(t, p, "alice@example.test", "alice", mutate)
 			res.Body.Close()
 			if res.StatusCode != 403 {
@@ -247,8 +332,20 @@ func TestGoogleCallbackRejectsInvalidIdentity(t *testing.T) {
 func TestBrowserApprovalIsExplicitOriginCheckedAndSingleUse(t *testing.T) {
 	f := authFixture(t)
 	f.user(t, "alice@example.test", "alice")
-	p := pendingFor(t, f, "client", "desktop", nil, false)
-	ticket := ticketFrom(t, f.browserCallback(t, p, "alice@example.test", "alice", nil))
+	page, err := f.http.Client().Get(f.http.URL + "/v1/auth/approve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.Body.Close()
+	if got := page.Header.Get("Referrer-Policy"); got != "strict-origin" {
+		t.Fatalf("code entry page has referrer policy %q", got)
+	}
+	p := pendingFor(t, f, "client", "desktop", "", nil, false)
+	callback := f.browserCallback(t, p, "alice@example.test", "alice", nil)
+	ticket := ticketFrom(t, callback)
+	if got := callback.Header.Get("Referrer-Policy"); got != "strict-origin" {
+		t.Fatalf("confirmation page has referrer policy %q", got)
+	}
 	if _, status, err := f.s.Poll(f.ctx, p.PollToken); err != nil || status != "pending" {
 		t.Fatal("OAuth login alone approved a device")
 	}
@@ -256,6 +353,11 @@ func TestBrowserApprovalIsExplicitOriginCheckedAndSingleUse(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != 403 {
 		t.Fatal("cross-origin approval accepted")
+	}
+	res = f.postForm(t, "/v1/auth/approve", url.Values{"ticket": {ticket}}, "null")
+	res.Body.Close()
+	if res.StatusCode != 403 {
+		t.Fatal("null origin approval accepted")
 	}
 	res = f.postForm(t, "/v1/auth/approve", url.Values{"ticket": {ticket}}, f.http.URL)
 	res.Body.Close()
@@ -284,7 +386,7 @@ func TestRemovalBetweenGoogleLoginApprovalAndIssuance(t *testing.T) {
 		t.Run(at, func(t *testing.T) {
 			f := authFixture(t)
 			user := f.user(t, "alice@example.test", "alice")
-			p := pendingFor(t, f, "client", "desktop", nil, false)
+			p := pendingFor(t, f, "client", "desktop", "", nil, false)
 			ticket := ticketFrom(t, f.browserCallback(t, p, "alice@example.test", "alice", nil))
 			if at == "issuance" {
 				res := f.postForm(t, "/v1/auth/approve", url.Values{"ticket": {ticket}}, f.http.URL)
@@ -382,7 +484,7 @@ func TestGoogleIDTokenSignatureCannotBeReplacedWithClaims(t *testing.T) {
 func TestOAuthCallbackRequiresBrowserCookieAndState(t *testing.T) {
 	f := authFixture(t)
 	f.user(t, "alice@example.test", "alice")
-	p := pendingFor(t, f, "client", "desktop", nil, false)
+	p := pendingFor(t, f, "client", "desktop", "", nil, false)
 	res := f.postForm(t, "/v1/auth/google/start", url.Values{"code": {p.Code}}, f.http.URL)
 	res.Body.Close()
 	redirect, err := url.Parse(res.Header.Get("Location"))

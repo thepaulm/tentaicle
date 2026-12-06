@@ -25,15 +25,16 @@ import (
 )
 
 type LocalState struct {
-	Origin   string           `json:"registry"`
-	Role     string           `json:"role"`
-	Name     string           `json:"name,omitempty"`
-	ID       string           `json:"id,omitempty"`
-	User     string           `json:"user,omitempty"`
-	Seed     string           `json:"private_seed,omitempty"`
-	Tokens   Tokens           `json:"tokens,omitempty"`
-	Rotation string           `json:"rotation_id,omitempty"`
-	Pending  *PendingApproval `json:"pending,omitempty"`
+	ApproverEmail string           `json:"approver_email,omitempty"`
+	Origin        string           `json:"registry"`
+	Role          string           `json:"role"`
+	Name          string           `json:"name,omitempty"`
+	ID            string           `json:"id,omitempty"`
+	User          string           `json:"user,omitempty"`
+	Seed          string           `json:"private_seed,omitempty"`
+	Tokens        Tokens           `json:"tokens,omitempty"`
+	Rotation      string           `json:"rotation_id,omitempty"`
+	Pending       *PendingApproval `json:"pending,omitempty"`
 }
 
 func DefaultStateDir() (string, error) {
@@ -236,9 +237,16 @@ func (c *Client) Request(ctx context.Context, method, path, bearer string, in, o
 	return nil
 }
 
-func (c *Client) Approval(ctx context.Context, name string, replace bool, output io.Writer) error {
+func (c *Client) Approval(ctx context.Context, name, approverEmail string, replace bool, output io.Writer) error {
 	if !validName(name) {
 		return errors.New("name must contain 1 to 64 letters, digits, dots, underscores, or hyphens, starting with a letter or digit")
+	}
+	if c.Role == "agent" {
+		email, err := normalizeEmail(approverEmail)
+		if err != nil {
+			return errors.New("agent enrollment requires --approver-email with the intended Google account address")
+		}
+		approverEmail = email
 	}
 	var pending PendingApproval
 	err := c.withState(ctx, func(state *LocalState) error {
@@ -248,11 +256,11 @@ func (c *Client) Approval(ctx context.Context, name string, replace bool, output
 			}
 			return errors.New("machine is already enrolled")
 		}
-		if state.Pending != nil && state.Pending.Expires > time.Now().Unix() && state.Name == name && !replace {
+		if state.Pending != nil && state.Pending.Expires > time.Now().Unix() && state.Name == name && state.ApproverEmail == approverEmail && !replace {
 			pending = *state.Pending
 			return nil
 		}
-		req := ApprovalRequest{Kind: c.Role, Name: name, Replace: replace}
+		req := ApprovalRequest{Kind: c.Role, Name: name, Replace: replace, ApproverEmail: approverEmail}
 		if c.Role == "agent" {
 			pub, key, err := ed25519.GenerateKey(rand.Reader)
 			if err != nil {
@@ -264,7 +272,7 @@ func (c *Client) Approval(ctx context.Context, name string, replace bool, output
 		if err := c.Request(ctx, http.MethodPost, "/v1/auth/approvals", "", req, &pending); err != nil {
 			return err
 		}
-		state.Pending, state.Name = &pending, name
+		state.Pending, state.Name, state.ApproverEmail = &pending, name, approverEmail
 		if c.Role == "agent" {
 			state.ID, state.User = "", ""
 			state.Tokens = Tokens{}
@@ -274,7 +282,11 @@ func (c *Client) Approval(ctx context.Context, name string, replace bool, output
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(output, "Open %s\nEnter code: %s\nApprove %s %q after signing in with an allowed Google account.\n", pending.URL, pending.Code, c.Role, name)
+	account := "an allowed Google account"
+	if c.Role == "agent" {
+		account = approverEmail
+	}
+	fmt.Fprintf(output, "Open %s\nEnter code: %s\nApprove %s %q after signing in with %s.\n", pending.URL, pending.Code, c.Role, name, account)
 	deadline := time.Unix(pending.Expires, 0)
 	pollCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -384,7 +396,7 @@ func (c *Client) Authenticated(ctx context.Context, method, path string, in, out
 	}
 	return c.Request(ctx, method, path, access, in, out)
 }
-func (c *Client) Enrolled(ctx context.Context, name string) (bool, error) {
+func (c *Client) Enrolled(ctx context.Context, name, approverEmail string) (bool, error) {
 	state, err := LoadState(c.Dir, c.Role)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -400,6 +412,9 @@ func (c *Client) Enrolled(ctx context.Context, name string) (bool, error) {
 	}
 	if name != "" && name != state.Name {
 		return false, errors.New("startup name does not match the enrolled machine")
+	}
+	if approverEmail != "" && !strings.EqualFold(strings.TrimSpace(approverEmail), state.ApproverEmail) {
+		return false, errors.New("approver email does not match saved enrollment; omit --approver-email to reuse the existing identity or explicitly re-enroll with --replace")
 	}
 	return true, nil
 }

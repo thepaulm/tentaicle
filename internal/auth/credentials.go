@@ -224,10 +224,11 @@ func (s *Service) AgentToken(ctx context.Context, agent, nonce, signature string
 }
 
 type ApprovalRequest struct {
-	Kind      string `json:"kind"`
-	Name      string `json:"name"`
-	PublicKey []byte `json:"public_key,omitempty"`
-	Replace   bool   `json:"replace,omitempty"`
+	ApproverEmail string `json:"approver_email,omitempty"`
+	Kind          string `json:"kind"`
+	Name          string `json:"name"`
+	PublicKey     []byte `json:"public_key,omitempty"`
+	Replace       bool   `json:"replace,omitempty"`
 }
 type PendingApproval struct {
 	PollToken string `json:"poll_token"`
@@ -242,8 +243,15 @@ type approval struct {
 }
 
 func (s *Service) CreateApproval(ctx context.Context, r ApprovalRequest) (PendingApproval, error) {
-	if !validName(r.Name) || (r.Kind != "client" && r.Kind != "agent") || (r.Kind == "agent" && len(r.PublicKey) != ed25519.PublicKeySize) || (r.Kind == "client" && (len(r.PublicKey) != 0 || r.Replace)) {
+	if !validName(r.Name) || (r.Kind != "client" && r.Kind != "agent") || (r.Kind == "agent" && len(r.PublicKey) != ed25519.PublicKeySize) || (r.Kind == "client" && (len(r.PublicKey) != 0 || r.Replace || r.ApproverEmail != "")) {
 		return PendingApproval{}, errors.New("invalid approval request")
+	}
+	if r.Kind == "agent" {
+		email, err := normalizeEmail(r.ApproverEmail)
+		if err != nil {
+			return PendingApproval{}, errors.New("agent enrollment requires a valid approver email")
+		}
+		r.ApproverEmail = email
 	}
 	p := PendingApproval{PollToken: randomToken(), Code: strings.ToUpper(randomToken()[:8]), URL: s.Origin + "/v1/auth/approve", Expires: time.Now().Add(10 * time.Minute).Unix()}
 	err := s.Store.transaction(ctx, func(tx *sql.Tx) error {
@@ -261,14 +269,19 @@ func (s *Service) CreateApproval(ctx context.Context, r ApprovalRequest) (Pendin
 		if public == nil {
 			public = []byte{}
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO approvals(poll_hash,code,kind,name,public_key,replace_existing,expires) VALUES(?,?,?,?,?,?,?)", hash(p.PollToken), p.Code, r.Kind, r.Name, public, r.Replace, p.Expires)
+		// Pin agents to the allow-list entry at creation. Unknown addresses get
+		// the same public response, with no user who can redeem the code.
+		_, err := tx.ExecContext(ctx, `INSERT INTO approvals
+			(poll_hash,code,kind,name,public_key,replace_existing,expires,approver_email,user_id)
+			VALUES(?,?,?,?,?,?,?,?,(SELECT id FROM users WHERE enabled=1 AND email=?))`,
+			hash(p.PollToken), p.Code, r.Kind, r.Name, public, r.Replace, p.Expires, r.ApproverEmail, r.ApproverEmail)
 		return err
 	})
 	return p, err
 }
 func readApproval(ctx context.Context, q queryer, column, value string) (approval, error) {
 	a := approval{}
-	err := q.QueryRowContext(ctx, "SELECT poll_hash,code,kind,name,public_key,replace_existing,expires,status,COALESCE(user_id,'') FROM approvals WHERE "+column+"=? AND expires>?", value, time.Now().Unix()).Scan(&a.Hash, &a.Code, &a.Kind, &a.Name, &a.PublicKey, &a.Replace, &a.Expires, &a.Status, &a.User)
+	err := q.QueryRowContext(ctx, "SELECT poll_hash,code,kind,name,public_key,replace_existing,expires,status,COALESCE(user_id,''),approver_email FROM approvals WHERE "+column+"=? AND expires>?", value, time.Now().Unix()).Scan(&a.Hash, &a.Code, &a.Kind, &a.Name, &a.PublicKey, &a.Replace, &a.Expires, &a.Status, &a.User, &a.ApproverEmail)
 	if err != nil {
 		return a, ErrDenied
 	}
@@ -284,6 +297,9 @@ func (s *Service) Approve(ctx context.Context, pollHash, user, oldAgent string) 
 			return ErrDenied
 		}
 		if a.Kind == "agent" {
+			if a.User != user {
+				return ErrDenied
+			}
 			var current string
 			err := tx.QueryRowContext(ctx, "SELECT id FROM agents WHERE user_id=? AND name=? AND revoked=0", user, a.Name).Scan(&current)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {

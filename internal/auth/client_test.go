@@ -31,7 +31,11 @@ func approveRunningClient(t *testing.T, f *testAuth, c *Client, name string) {
 	done := make(chan error, 1)
 	ctx, cancel := context.WithCancel(f.ctx)
 	defer cancel()
-	go func() { done <- c.Approval(ctx, name, false, out) }()
+	email := ""
+	if c.Role == "agent" {
+		email = "alice@example.test"
+	}
+	go func() { done <- c.Approval(ctx, name, email, false, out) }()
 	var output string
 	select {
 	case output = <-out.ready:

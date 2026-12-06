@@ -57,7 +57,26 @@ func OpenStore(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db}
-	_, err = db.Exec(schema)
+	err = s.transaction(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(schema); err != nil {
+			return err
+		}
+		var version int
+		if err := tx.QueryRow("SELECT version FROM schema_version").Scan(&version); err != nil {
+			return err
+		}
+		switch version {
+		case 1:
+			_, err := tx.Exec(`ALTER TABLE approvals ADD COLUMN approver_email TEXT NOT NULL DEFAULT '';
+				DELETE FROM approvals WHERE kind='agent' AND status!='complete';
+				UPDATE schema_version SET version=2;`)
+			return err
+		case 2:
+			return nil
+		default:
+			return errors.New("unsupported registry schema version")
+		}
+	})
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -115,11 +134,19 @@ func enabled(ctx context.Context, q queryer, user string) bool {
 	return q.QueryRowContext(ctx, "SELECT 1 FROM users WHERE id=? AND enabled=1", user).Scan(&one) == nil
 }
 
-func (s *Store) AddUser(ctx context.Context, email string) error {
+func normalizeEmail(email string) (string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	a, err := mail.ParseAddress(email)
 	if err != nil || a.Address != email || len(email) > 254 {
-		return errors.New("enter a valid email address")
+		return "", errors.New("enter a valid email address")
+	}
+	return email, nil
+}
+
+func (s *Store) AddUser(ctx context.Context, email string) error {
+	email, err := normalizeEmail(email)
+	if err != nil {
+		return err
 	}
 	_, err = s.db.ExecContext(ctx, "INSERT INTO users(id,email) VALUES(?,?) ON CONFLICT(email) DO UPDATE SET enabled=1", randomToken(), email)
 	return err
