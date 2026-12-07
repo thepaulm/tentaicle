@@ -1,0 +1,52 @@
+name: Release binaries
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Test
+        run: go test -mod=readonly ./...
+      - name: Build release archives
+        shell: bash
+        run: |
+          mkdir -p bin/github-release
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            GOOS="${target%-*}" GOARCH="${target#*-}" ./scripts/build.sh "bin/$target"
+            tar -czf "bin/github-release/tentaicle-$target.tar.gz" -C "bin/$target" tentaicle
+          done
+          cd bin/github-release
+          sha256sum tentaicle-*.tar.gz > SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == false ]]; then
+              exit 0
+            fi
+          else
+            gh release create "$tag" --verify-tag --draft --generate-notes \
+              --notes 'Download the archive for your operating system and CPU. The `tentaicle` executable runs both the client and the remote agent. Verify your download against `SHA256SUMS`.'
+          fi
+          gh release upload "$tag" bin/github-release/tentaicle-*.tar.gz bin/github-release/SHA256SUMS --clobber
+          gh release edit "$tag" --draft=false

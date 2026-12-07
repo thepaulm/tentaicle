@@ -5,7 +5,27 @@ program. Sign in with Google and enroll remotes under your account. The HTTPS
 registry handles authentication and machine discovery, and the terminal
 connects over WebRTC.
 
-## Build and install
+## Install
+
+Download `tentaicle-<os>-<arch>.tar.gz` and `SHA256SUMS` from the
+[latest GitHub release](https://github.com/thepaulm/tentaicle/releases/latest).
+Choose `linux` for Linux or `darwin` for macOS. Choose `amd64` for Intel or
+AMD x86-64, or `arm64` for Arm64, including Apple silicon.
+
+For example, on Linux x86-64, run these commands in the download directory.
+
+```sh
+archive=tentaicle-linux-amd64.tar.gz
+awk -v archive="$archive" '$2 == archive' SHA256SUMS | shasum -a 256 -c &&
+  tar -xzf "$archive" &&
+  install -d "$HOME/.local/bin" &&
+  install -m 0755 tentaicle "$HOME/.local/bin/tentaicle"
+```
+
+Make sure `$HOME/.local/bin` is on your `PATH`. Install `tentaicle` on both
+the computer you connect from and each remote.
+
+## Build from source
 
 Build with Go 1.26 or newer.
 
@@ -13,9 +33,7 @@ Build with Go 1.26 or newer.
 ./scripts/build.sh
 ```
 
-Install the resulting `bin/tentaicle` on your PATH on both the computer you
-connect from and each remote. The peers use the registry's public HTTPS
-certificate and store their own credentials automatically.
+Install the resulting `bin/tentaicle` on your `PATH`.
 
 The build disables cgo, so Linux binaries are statically linked. To build for
 a Linux x86-64 remote from another platform, run:
@@ -29,6 +47,8 @@ GOOS=linux GOARCH=amd64 ./scripts/build.sh bin/linux-amd64
 Use the HTTPS URL of your Tentaicle registry. A registry administrator must
 allow your Google email before you sign in. If you're setting up a registry,
 follow the [Google OAuth deployment guide](docs/google-auth.md#google-project-and-public-https).
+The peers use the registry's public HTTPS certificate and store their own
+credentials automatically.
 
 1. On your local computer, sign in.
 
