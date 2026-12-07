@@ -10,7 +10,7 @@ The implementation direction is Go with Pion WebRTC, supporting Linux and macOS.
 
 No build or development commands are configured yet. After initializing the Go module, use:
 
-- `go build ./...` to compile all packages.
+- `./scripts/build.sh` to build the executables without cgo.
 - `go test ./...` to run tests.
 - `go test -race ./...` to detect concurrency issues.
 - `go vet ./...` for static checks.

@@ -54,7 +54,8 @@ mkdir -p -m 700 "$HOME/tentaicle-registry-test"
 tar -xzf tentaicle-probe-linux-amd64.tar.gz -C "$HOME/tentaicle-registry-test"
 ```
 
-To rebuild archives, compile `./cmd/...` for the target Linux architecture with `CGO_ENABLED=0`; the application binaries use pure-Go cryptography.
+To rebuild the platform archives, run `bash scripts/build-test-archives.sh`.
+The Linux archives contain statically linked binaries.
 
 ## 3. Initialize credentials and TLS
 

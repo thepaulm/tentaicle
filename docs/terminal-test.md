@@ -11,7 +11,7 @@ The archives contain three executables: `tentaicle`, `tentaicle-probe`, and `ten
 Build locally with Go 1.26 or newer:
 
 ```sh
-go build -o bin/ ./cmd/...
+./scripts/build.sh
 ```
 
 Or build all Linux/macOS archives for amd64/arm64:

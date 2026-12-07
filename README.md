@@ -18,10 +18,18 @@ For the complete EC2 procedure, including Systems Manager administration, binary
 
 For a new STUN/TURN server on that same instance, see [Coturn on EC2](docs/ec2-coturn-test.md).
 
-Build all three executables:
+Build all three executables with Go 1.26 or newer:
 
 ```sh
-go build -o bin/ ./cmd/...
+./scripts/build.sh
+```
+
+The script writes to `bin/` and disables cgo. Linux binaries are statically
+linked and work across glibc versions. To build for a Linux x86-64 remote
+from another platform, run:
+
+```sh
+GOOS=linux GOARCH=amd64 ./scripts/build.sh bin/linux-amd64
 ```
 
 The coordinator is a separate HTTPS service: STUN discovers network addresses, while the coordinator authenticates test peers, lists machines, and forwards WebRTC offers and answers. Both peers make outbound connections to the coordinator. The commands below test typed messages with `tentaicle-probe`; use `tentaicle` for the terminal workflow linked above.
@@ -82,7 +90,7 @@ Install Go and [coturn](https://github.com/coturn/coturn). On Arch Linux:
 
 ```sh
 sudo pacman -S --needed go coturn
-go build -o bin/tentaicle-probe ./cmd/tentaicle-probe
+./scripts/build.sh
 ```
 
 Start a local STUN server in a separate terminal. The command ignores system configuration, binds to loopback, disables TURN allocation, and writes its log to the terminal:
@@ -126,7 +134,7 @@ For a local TURN test, replace the STUN-only server with a coturn instance confi
 ## Verification
 
 ```sh
-go build ./...
+./scripts/build.sh
 go test ./...
 go test -race ./...
 go vet ./...

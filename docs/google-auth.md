@@ -44,7 +44,7 @@ From the repository root, build the coordinator deployment package with
 Set `GOARCH=arm64` for Graviton. It produces the standalone
 `tentaicle-server` executable and the `tentaicle.service` and
 `tentaicle-probe.service` systemd units. Build the CLI separately with
-`go build -o bin/tentaicle ./cmd/tentaicle` on each client platform, or use
+`./scripts/build.sh` on each client platform, or use
 the [platform archives](ec2-registry-test.md#2-copy-the-existing-binaries).
 
 Transfer the coordinator package using your existing SSH access. As root on
