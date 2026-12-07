@@ -46,6 +46,11 @@ if [[ -z $machine ]]; then
     [[ -n $machine ]] || exit 0
 fi
 
+if [[ -n ${HERDR_PANE_ID:-} ]]; then
+    "${HERDR_BIN_PATH:-herdr}" pane report-metadata "$HERDR_PANE_ID" \
+        --source tentaicle.remote --display-agent "$machine" >/dev/null 2>&1 || true
+fi
+
 "$tentaicle" connect "$machine"
 status=$?
 if (( status != 0 )); then

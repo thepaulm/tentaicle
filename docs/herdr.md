@@ -31,6 +31,24 @@ herdr plugin pane open --plugin tentaicle.remote --entrypoint connect \
 The `TENTAICLE_BIN` option also works with the picker. From inside an existing
 Herdr pane, you can run `tentaicle connect office-pc` directly.
 
+## Show a remote coding agent in the sidebar
+
+Herdr sees the local Tentaicle process in a remote pane. When you know the
+remote terminal is running Codex, tell Herdr to use its Codex screen detection
+for that pane. The plugin uses the selected Tentaicle name as the agent's
+display label in the Herdr sidebar.
+
+```sh
+herdr plugin pane open --plugin tentaicle.remote --entrypoint connect \
+  --env "TENTAICLE_BIN=$PWD/bin/tentaicle" \
+  --env TENTAICLE_MACHINE=office-pc \
+  --env HERDR_AGENT=codex
+```
+
+If the remote is already attached in a plain pane, close that pane first,
+then reopen it with the hint. The remote program keeps running while you
+reattach.
+
 ## Leave and reconnect
 
 Close the Tentaicle pane to disconnect while leaving the remote shell running.
