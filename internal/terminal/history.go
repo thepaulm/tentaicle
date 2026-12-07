@@ -48,8 +48,16 @@ func (h *history) snapshot() ([]byte, bool) {
 	return result, h.truncated
 }
 
+const (
+	vtGround byte = iota
+	vtEscape
+	vtCSI
+	vtString
+	vtStringEscape
+)
+
 type replayFilter struct {
-	state byte // ground, escape, CSI, string, string-escape
+	state byte
 	osc   bool
 	utf8  int
 }
@@ -67,7 +75,7 @@ func (f *replayFilter) text(data []byte) []byte {
 func (f *replayFilter) step(value byte) bool {
 	if f.utf8 > 0 && value >= 0x80 && value <= 0xbf {
 		f.utf8--
-		return f.state == 0
+		return f.state == vtGround
 	}
 	f.utf8 = 0
 	if value >= 0xc2 && value <= 0xdf {
@@ -77,51 +85,51 @@ func (f *replayFilter) step(value byte) bool {
 	} else if value >= 0xf0 && value <= 0xf4 {
 		f.utf8 = 3
 	}
-	if f.state == 3 || f.state == 4 {
-		if value == 0x9c || value == 0x18 || value == 0x1a || (f.osc && value == 7) || (f.state == 4 && value == '\\') {
-			f.state = 0
+	if f.state == vtString || f.state == vtStringEscape {
+		if value == 0x9c || value == 0x18 || value == 0x1a || (f.osc && value == 7) || (f.state == vtStringEscape && value == '\\') {
+			f.state = vtGround
 			return false
 		}
 		if value == 0x1b {
-			f.state = 4
+			f.state = vtStringEscape
 		} else {
-			f.state = 3
+			f.state = vtString
 		}
 		return false
 	}
 	if value == 0x1b {
-		f.state = 1
+		f.state = vtEscape
 		return false
 	}
 	if value == 0x18 || value == 0x1a {
-		f.state = 0
+		f.state = vtGround
 		return false
 	}
 	if value == 0x9b {
-		f.state = 2
+		f.state = vtCSI
 		return false
 	}
 	if value == 0x9d || value == 0x90 || value == 0x98 || value == 0x9e || value == 0x9f {
-		f.state = 3
+		f.state = vtString
 		f.osc = value == 0x9d
 		return false
 	}
 	switch f.state {
-	case 1:
+	case vtEscape:
 		switch value {
 		case '[':
-			f.state = 2
+			f.state = vtCSI
 		case ']', 'P', 'X', '^', '_':
-			f.state = 3
+			f.state = vtString
 			f.osc = value == ']'
 		default:
 			if value >= 0x30 && value <= 0x7e {
-				f.state = 0
+				f.state = vtGround
 			}
 		}
-	case 2:
+	case vtCSI:
 		if value >= 0x40 && value <= 0x7e {
-			f.state = 0
+			f.state = vtGround
 		}
 	default:
 		return value == '\n' || value == '\r' || value == '\t' || value == '\b' || (value >= 0x20 && value != 0x7f && !(value >= 0x80 && value <= 0x9f))

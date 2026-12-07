@@ -49,18 +49,18 @@ Reattachment keeps the program's existing working directory, environment, and jo
 
 ### Launch an alias directly
 
-Shell aliases expand inside the shell that defines them. For an enrolled
-agent, use Bash as the program and pass `-ic` after `--`. The interactive flag
-`-i` loads `~/.bashrc`, and `-c` runs the quoted alias immediately when a
-client connects:
+Use `--agent` to launch a Bash alias when a client connects.
 
 ```sh
-./tentaicle agent run --name remote-a --program /bin/bash -- -ic 'codex'
-./tentaicle agent run --name remote-b --program /bin/bash -- -ic 'claude'
+./tentaicle agent run --name remote-a --agent codex
+./tentaicle agent run --name remote-b --agent claude
 ```
 
-For aliases in `~/.zshrc`, use the absolute path to Zsh with the same
-`-ic` arguments. The connected terminal opens directly into the chosen tool.
+`--agent codex` is shorthand for `--program /bin/bash -- -ic 'codex'`.
+Interactive Bash loads `~/.bashrc` and interprets the flag value as a shell
+command. To pass arguments to the tool, quote the whole command as one value
+to `--agent`. Use either `--agent` or `--program` with its arguments after `--`.
+For aliases in `~/.zshrc`, use `--program /bin/zsh -- -ic 'codex'`.
 
 ## Local host: discover and attach
 

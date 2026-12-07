@@ -237,6 +237,9 @@ func testRegistryTerminalClients(t *testing.T, approved bool) {
 		go func() { defer close(finished); done <- terminal.Client(clientCtx, channel.terminal, slave, slave) }()
 		t.Cleanup(func() { stopClient(); <-finished; <-registryReadDone })
 		command, expected := "export REGISTRY_PERSIST=kept; printf '\\nFIRST_READY\\n'\n", "\r\nFIRST_READY\r\n"
+		if attempt == 0 && approved {
+			command = "printf '\\033[>3u'; " + command
+		}
 		if attempt == 1 {
 			command, expected = "printf '\\nSAVED:%s\\n' \"$REGISTRY_PERSIST\"; exit\n", "\r\nSAVED:kept\r\n"
 		} else if attempt == 2 {
@@ -247,7 +250,12 @@ func testRegistryTerminalClients(t *testing.T, approved bool) {
 		}
 		expectTTY(t, master, expected)
 		if attempt == 0 {
-			if _, err := master.Write([]byte{0x02, 'd'}); err != nil {
+			detach := "\x02d"
+			if approved {
+				// Ctrl+B, B release, Ctrl release, and d in extended keyboard mode.
+				detach = "\x1b[98;5:1u\x1b[98;5:3u\x1b[57442;1:3u\x1b[100;1u"
+			}
+			if _, err := io.WriteString(master, detach); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -258,6 +266,9 @@ func testRegistryTerminalClients(t *testing.T, approved bool) {
 			}
 		case <-ctx.Done():
 			t.Fatal("client did not exit")
+		}
+		if attempt == 0 && approved {
+			expectTTY(t, master, "\x1b[<1u")
 		}
 		stopClient()
 		peer.Close()

@@ -216,6 +216,10 @@ unset TENTAICLE_TOKEN_FILE TENTAICLE_REGISTRY_CA
 ./tentaicle agent run --name office-pc --program /bin/bash -- -l
 ```
 
+To start Codex directly when a client connects, use
+`./tentaicle agent run --name office-pc --agent codex`. This also works with
+[aliases defined in `~/.bashrc`](terminal-test.md#launch-an-alias-directly).
+
 On first enrollment, the agent uses the saved login for the registry and asks
 that registry which Google account is signed in. The coordinator checks that
 account during browser approval. If you select the wrong Google account,

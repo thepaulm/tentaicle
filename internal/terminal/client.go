@@ -74,6 +74,14 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 		return err
 	}
 	defer unix.FcntlInt(uintptr(outFD), unix.F_SETFL, flags)
+	var keyboard keyboardModes
+	defer func() {
+		if restore := keyboard.restore(); restore != "" {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			defer cancel()
+			_ = writeTerminal(cleanupCtx, outFD, []byte(restore), nil)
+		}
+	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	inputResult := make(chan error, 1)
@@ -162,7 +170,7 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 				flush(ctx, wire)
 				return nil
 			case frameOutput:
-				if err := writeTerminal(ctx, outFD, frame.payload); err != nil {
+				if err := writeTerminal(ctx, outFD, frame.payload, keyboard.observe); err != nil {
 					return err
 				}
 			case frameExit:
@@ -191,13 +199,27 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 }
 
 func forwardInput(ctx context.Context, wire Wire, fd int) error {
-	buffer := make([]byte, 4096)
-	escape := false
+	const keySequenceTimeout = 30 * time.Millisecond
+	buffer := make([]byte, 4096+maxInputSequence)
+	var keys terminalShortcuts
+	pending := 0
 	for {
-		if err := poll(ctx, fd, unix.POLLIN); err != nil {
+		var timeout time.Duration
+		if pending != 0 {
+			timeout = keySequenceTimeout
+		}
+		err := poll(ctx, fd, unix.POLLIN, timeout)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			if err := send(ctx, wire, frameInput, keys.literal(nil, buffer[:pending])); err != nil {
+				return err
+			}
+			pending = 0
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		n, err := unix.Read(fd, buffer)
+		n, err := unix.Read(fd, buffer[pending:])
 		if err == unix.EINTR || err == unix.EAGAIN {
 			continue
 		}
@@ -207,39 +229,33 @@ func forwardInput(ctx context.Context, wire Wire, fd int) error {
 		if n == 0 {
 			return errDisconnected
 		}
-		data := make([]byte, 0, n+1)
-		for _, value := range buffer[:n] {
-			if escape {
-				escape = false
-				switch value {
-				case 'd':
-					if len(data) != 0 {
-						if err := send(ctx, wire, frameInput, data); err != nil {
-							return err
-						}
-					}
-					return errDisconnected
-				case 'r':
-					if len(data) != 0 {
-						if err := send(ctx, wire, frameInput, data); err != nil {
-							return err
-						}
-						data = data[:0]
-					}
-					if err := send(ctx, wire, frameRedraw, nil); err != nil {
-						return err
-					}
-				case 0x02:
-					data = append(data, value)
-				default:
-					data = append(data, 0x02, value)
+		input := buffer[:pending+n]
+		data := make([]byte, 0, len(input))
+		for len(input) != 0 {
+			size := inputSequenceSize(input)
+			if size == 0 {
+				break
+			}
+			var shortcut byte
+			data, shortcut = keys.consume(data, input[:size])
+			input = input[size:]
+			if shortcut == 0 {
+				continue
+			}
+			if len(data) != 0 {
+				if err := send(ctx, wire, frameInput, data); err != nil {
+					return err
 				}
-			} else if value == 0x02 {
-				escape = true
-			} else {
-				data = append(data, value)
+				data = data[:0]
+			}
+			if shortcut == 'd' {
+				return errDisconnected
+			}
+			if err := send(ctx, wire, frameRedraw, nil); err != nil {
+				return err
 			}
 		}
+		pending = copy(buffer, input)
 		if len(data) != 0 {
 			if err := send(ctx, wire, frameInput, data); err != nil {
 				return err
@@ -248,13 +264,17 @@ func forwardInput(ctx context.Context, wire Wire, fd int) error {
 	}
 }
 
-func poll(ctx context.Context, fd int, events int16) error {
+func poll(ctx context.Context, fd int, events int16, timeout time.Duration) error {
+	wait := 100
+	if timeout != 0 {
+		wait = int(timeout / time.Millisecond)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		fds := []unix.PollFd{{Fd: int32(fd), Events: events}}
-		n, err := unix.Poll(fds, 100)
+		n, err := unix.Poll(fds, wait)
 		if err == unix.EINTR {
 			continue
 		}
@@ -264,12 +284,15 @@ func poll(ctx context.Context, fd int, events int16) error {
 		if n > 0 {
 			return nil
 		}
+		if timeout != 0 {
+			return os.ErrDeadlineExceeded
+		}
 	}
 }
 
-func writeTerminal(ctx context.Context, fd int, data []byte) error {
+func writeTerminal(ctx context.Context, fd int, data []byte, observe func([]byte)) error {
 	for len(data) != 0 {
-		if err := poll(ctx, fd, unix.POLLOUT); err != nil {
+		if err := poll(ctx, fd, unix.POLLOUT, 0); err != nil {
 			return err
 		}
 		n, err := unix.Write(fd, data)
@@ -281,6 +304,9 @@ func writeTerminal(ctx context.Context, fd int, data []byte) error {
 		}
 		if n == 0 {
 			return errors.New("terminal output stopped accepting bytes")
+		}
+		if observe != nil {
+			observe(data[:n])
 		}
 		data = data[n:]
 	}

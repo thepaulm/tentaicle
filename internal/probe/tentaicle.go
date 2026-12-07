@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/thepaulm/tentaicle/internal/auth"
@@ -28,7 +29,7 @@ const tentaicleUsage = `usage: tentaicle login [flags]
        tentaicle users add [flags] <google-email>
 
 shared flags: --registry <https-origin> --state-dir <private-directory>
-agent flags: --name <machine> --program <executable> [--replace]
+agent run flags: --name <machine> (--program <executable> | --agent <bash-command>) [--replace]
 Google agent identities are saved separately by machine name.
 Google agent enrollment uses your saved login, or accepts --registry and --approver-email.
 test mode only: --token-file <file> --registry-ca <file>
@@ -82,6 +83,16 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	relay := flags.Bool("relay-only", false, "require a TURN relay connection")
 	name := flags.String("name", "", "machine name or login device label")
 	program := flags.String("program", "", "program to run on this agent, e.g. /bin/bash")
+	var agentCommand string
+	if command == "agent run" {
+		flags.Func("agent", "command to run with /bin/bash -ic, e.g. codex", func(value string) error {
+			if strings.TrimSpace(value) == "" {
+				return errors.New("a Bash command is required")
+			}
+			agentCommand = value
+			return nil
+		})
+	}
 	approver := flags.String("approver-email", "", "Google email to approve this agent enrollment (defaults to the signed-in account)")
 	replace := flags.Bool("replace", false, "explicitly replace a machine after browser approval")
 	jsonOutput := flags.Bool("json", false, "output listings as JSON")
@@ -114,6 +125,12 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	}
 	selectedProgram := terminal.Program{Path: *program, Args: flags.Args()}
 	if command == "agent run" {
+		if agentCommand != "" {
+			if *program != "" || flags.NArg() != 0 {
+				return errors.New("--agent cannot be combined with --program or trailing program arguments")
+			}
+			selectedProgram = terminal.Program{Path: "/bin/bash", Args: []string{"-ic", agentCommand}}
+		}
 		if err := selectedProgram.Validate(); err != nil {
 			return err
 		}
