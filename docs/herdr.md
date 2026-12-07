@@ -49,6 +49,9 @@ If the remote is already attached in a plain pane, close that pane first,
 then reopen it with the hint. The remote program keeps running while you
 reattach.
 
+To open a pane directly into a Codex or Claude alias, configure the remote
+agent to [launch the alias through your shell](terminal-test.md#launch-an-alias-directly).
+
 ## Leave and reconnect
 
 Close the Tentaicle pane to disconnect while leaving the remote shell running.

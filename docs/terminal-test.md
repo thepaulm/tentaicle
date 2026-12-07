@@ -47,6 +47,21 @@ Programs start in the account's home directory with a minimal environment: accou
 
 Reattachment keeps the program's existing working directory, environment, and jobs. `TERM` and locale remain those of the first client; attaching from a different terminal type may render imperfectly. If the program exits, the agent waits and starts a fresh instance of the configured program when the next client attaches.
 
+### Launch an alias directly
+
+Shell aliases expand inside the shell that defines them. For an enrolled
+agent, use Bash as the program and pass `-ic` after `--`. The interactive flag
+`-i` loads `~/.bashrc`, and `-c` runs the quoted alias immediately when a
+client connects:
+
+```sh
+./tentaicle agent run --name remote-a --program /bin/bash -- -ic 'codex'
+./tentaicle agent run --name remote-b --program /bin/bash -- -ic 'claude'
+```
+
+For aliases in `~/.zshrc`, use the absolute path to Zsh with the same
+`-ic` arguments. The connected terminal opens directly into the chosen tool.
+
 ## Local host: discover and attach
 
 Keep `client.token` and `ca.crt` on your local machine. From the repository:
