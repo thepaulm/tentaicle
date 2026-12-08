@@ -17,19 +17,17 @@ herdr plugin pane open --plugin tentaicle.remote --entrypoint connect
 ```
 
 Choose an online, idle machine from the list. The pane connects to that machine
-using your saved registry. To open a specific machine in a split and use a
-binary from this checkout, run the following inside the Herdr pane you want
-to split.
+using your saved registry. To open the picker in a split and use a binary from
+this checkout, run the following inside the Herdr pane you want to split.
 
 ```sh
 herdr plugin pane open --plugin tentaicle.remote --entrypoint connect \
   --placement split --target-pane "$HERDR_PANE_ID" --direction right \
-  --env "TENTAICLE_BIN=$PWD/bin/tentaicle" \
-  --env TENTAICLE_MACHINE=office-pc
+  --env "TENTAICLE_BIN=$PWD/bin/tentaicle"
 ```
 
-The `TENTAICLE_BIN` option also works with the picker. From inside an existing
-Herdr pane, you can run `tentaicle connect office-pc` directly.
+From inside an existing Herdr pane, you can run `tentaicle connect office-pc`
+directly.
 
 ## Show a remote coding agent in the sidebar
 
@@ -41,7 +39,6 @@ display label in the Herdr sidebar.
 ```sh
 herdr plugin pane open --plugin tentaicle.remote --entrypoint connect \
   --env "TENTAICLE_BIN=$PWD/bin/tentaicle" \
-  --env TENTAICLE_MACHINE=office-pc \
   --env HERDR_AGENT=codex
 ```
 
@@ -61,3 +58,9 @@ keeps its remote connection. Running `exit` in the remote shell ends that shell.
 
 The plugin uses local Herdr tabs and splits. Treat each enrolled agent as a
 single remote terminal. Keep the remote agent running to preserve its shell.
+
+## Expert option for fixed targets
+
+For scripts or shortcuts that always open the same remote, pass
+`--env TENTAICLE_MACHINE=office-pc` to skip the picker. This override is optional
+and takes the remote's enrolled Tentaicle name.
