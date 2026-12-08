@@ -116,19 +116,12 @@ func authenticatedCommand(args []string) error {
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
 		return errors.New("serve requires a loopback IP listener; terminate public HTTPS in Nginx")
 	}
-	data, err := registry.ReadPrivateFile(*configFile)
+	reload := make(chan os.Signal, 1)
+	signal.Notify(reload, syscall.SIGHUP)
+	defer signal.Stop(reload)
+	cfg, err := readAuthConfig(*configFile)
 	if err != nil {
 		return err
-	}
-	var cfg auth.Config
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&cfg) != nil {
-		return errors.New("invalid authenticated registry configuration")
-	}
-	var extra any
-	if decoder.Decode(&extra) != io.EOF {
-		return errors.New("invalid authenticated registry configuration")
 	}
 	service, err := auth.NewService(ctx, cfg, store)
 	if err != nil {
@@ -138,6 +131,24 @@ func authenticatedCommand(args []string) error {
 	if err != nil {
 		return err
 	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-reload:
+				updated, err := readAuthConfig(*configFile)
+				if err == nil {
+					err = coordinator.SetICEServers(updated.ICEServers)
+				}
+				if err != nil {
+					log.Printf("ICE configuration reload failed: %v", err)
+					continue
+				}
+				log.Print("Reloaded ICE configuration")
+			}
+		}
+	}()
 	service.OnRevoke = coordinator.Revalidate
 	mux := http.NewServeMux()
 	mux.Handle("/v1/auth/", service)
@@ -155,4 +166,22 @@ func authenticatedCommand(args []string) error {
 		return nil
 	}
 	return err
+}
+
+func readAuthConfig(path string) (auth.Config, error) {
+	var cfg auth.Config
+	data, err := registry.ReadPrivateFile(path)
+	if err != nil {
+		return cfg, err
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&cfg) != nil {
+		return cfg, errors.New("invalid authenticated registry configuration")
+	}
+	var extra any
+	if decoder.Decode(&extra) != io.EOF {
+		return cfg, errors.New("invalid authenticated registry configuration")
+	}
+	return cfg, nil
 }

@@ -100,6 +100,13 @@ For TURN, each ICE entry may also contain `username` and `credential`; those
 values are private and must remain outside the repository. STUN-only settings
 retain the direct-connectivity limitations of the original experiment.
 
+Once the installed registry binary and systemd unit support ICE reloads, edit
+`ice_servers` and run `systemctl reload tentaicle-registry` (use the installed
+unit name). Check the service journal for `Reloaded ICE configuration`. New
+signaling connections receive the updated list, and active terminal
+attachments stay connected. Agents receive the updated list when they next
+register. Changes to other coordinator settings require a restart.
+
 Add your Google email to Tentaicle's own allow-list. Run administration as the
 service user so the database and SQLite sidecars retain the correct ownership:
 

@@ -98,6 +98,47 @@ func (f *testRegistry) read(t *testing.T, ws *websocket.Conn) Message {
 	return m
 }
 
+func TestICEUpdatePreservesActiveConnection(t *testing.T) {
+	f := testServer(t)
+	agent := f.dial(t, "alice-a")
+	client := f.dial(t, "alice-client")
+	f.write(t, client, Message{Type: "connect", Machine: "a", Description: json.RawMessage(`{"type":"offer","sdp":"v=0"}`)})
+	offer := f.read(t, agent)
+	f.write(t, agent, Message{Type: "answer", ConnectionID: offer.ConnectionID, Description: json.RawMessage(`{"type":"answer","sdp":"v=0"}`)})
+	if answer := f.read(t, client); answer.Type != "answer" {
+		t.Fatal("failed to establish connection before ICE update")
+	}
+
+	const url = "turns:turn.example.com:443?transport=tcp"
+	if err := f.server.SetICEServers([]ICEServer{
+		{URLs: []string{url}, Username: "test-user", Credential: "test-password"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.server.SetICEServers([]ICEServer{{URLs: []string{url}}}); err == nil {
+		t.Fatal("accepted TURN configuration without credentials")
+	}
+
+	ws, _, err := websocket.Dial(f.ctx, "wss"+strings.TrimPrefix(f.http.URL, "https")+"/v1/probe/signal", &websocket.DialOptions{
+		HTTPClient: f.http.Client(), HTTPHeader: http.Header{"Authorization": []string{"Bearer " + f.tokens["alice-client"]}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	ready := f.read(t, ws)
+	if len(ready.ICEServers) != 1 || len(ready.ICEServers[0].URLs) != 1 || ready.ICEServers[0].URLs[0] != url {
+		t.Fatal("new peer did not receive the updated ICE configuration")
+	}
+	f.write(t, client, Message{Type: "list"})
+	for _, machine := range f.read(t, client).Machines {
+		if machine.Name == "a" && machine.Online && machine.Busy {
+			return
+		}
+	}
+	t.Fatal("active connection was lost during the ICE configuration update")
+}
+
 func TestAuthenticationAndTLS(t *testing.T) {
 	f := testServer(t)
 	_, response, err := websocket.Dial(f.ctx, "wss"+strings.TrimPrefix(f.http.URL, "https")+"/v1/probe/signal", &websocket.DialOptions{

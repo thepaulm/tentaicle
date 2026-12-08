@@ -9,6 +9,7 @@ User=tentaicle
 Group=tentaicle
 WorkingDirectory=/var/lib/tentaicle/auth
 ExecStart=/opt/tentaicle/tentaicle-server serve --config /var/lib/tentaicle/auth/coordinator.json --state-dir /var/lib/tentaicle/auth/state --listen 127.0.0.1:43815
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3s
 UMask=0077

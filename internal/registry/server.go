@@ -67,6 +67,17 @@ func NewAuthenticated(ctx context.Context, ice []ICEServer, authority Authority)
 	return &Server{ctx: ctx, ice: ice, authority: authority, agents: make(map[string]*peer), connections: make(map[string]*connection), slots: make(chan struct{}, 128)}, nil
 }
 
+// SetICEServers updates the configuration advertised to new signaling peers.
+func (s *Server) SetICEServers(ice []ICEServer) error {
+	if err := CheckICEConfig(Config{ICEServers: ice}); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ice = ice
+	return nil
+}
+
 // Revalidate closes revoked peers without waiting for the heartbeat. Heartbeat
 // checks remain a fallback when administrators edit state in another process.
 func (s *Server) Revalidate() {
