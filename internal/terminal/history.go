@@ -1,35 +1,121 @@
 package terminal
 
+import "bytes"
+
 // History is stored only in memory. Its parser consumes the entire PTY stream,
-// even while attached, so truncating the ring cannot split parser state. Replay
-// is plain text: control strings and escape sequences are never re-executed.
+// even while attached. Replay retains a subset of terminal display sequences.
 type history struct {
 	data          []byte
 	start, length int
 	truncated     bool
 	filter        replayFilter
+	csi           [64]byte
+	csiLength     int
+	initialAlt    string
 }
 
 const historyLimit = 1024 * 1024
 
 func (h *history) append(raw []byte) {
-	text := h.filter.text(raw)
-	if len(text) == 0 {
-		return
+	for _, value := range raw {
+		previous := h.filter.state
+		if h.filter.step(value) {
+			h.retain([]byte{value})
+		}
+		if previous != vtCSI || value == '\x9b' {
+			h.csiLength = 0
+			continue
+		}
+		if h.csiLength < len(h.csi) {
+			h.csi[h.csiLength] = value
+			h.csiLength++
+		} else {
+			h.csiLength = len(h.csi) + 1
+		}
+		if h.filter.state == vtGround && h.csiLength <= len(h.csi) {
+			sequence := h.csi[:h.csiLength]
+			if safeDisplayCSI(sequence) {
+				h.retain([]byte("\x1b["))
+				h.retain(sequence)
+			}
+		}
 	}
+}
+
+func safeDisplayCSI(sequence []byte) bool {
+	parameters, final := sequence[:len(sequence)-1], sequence[len(sequence)-1]
+	if mode := alternateScreen(parameters); mode != "" {
+		return final == 'h' || final == 'l'
+	}
+	for _, value := range parameters {
+		if (value < '0' || value > '9') && value != ';' && !(value == ':' && final == 'm') {
+			return false
+		}
+	}
+	switch final {
+	case 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'K', 'L', 'M', 'P', 'S', 'X', '@', '`', 'a', 'd', 'e', 'f', 'm':
+		return true
+	case 'T':
+		// The multi-parameter form starts xterm mouse highlight tracking.
+		return bytes.IndexByte(parameters, ';') < 0
+	case 'J':
+		switch string(parameters) {
+		case "", "0", "1", "2":
+			return true
+		}
+	case 's', 'u':
+		return len(parameters) == 0
+	}
+	return false
+}
+
+func alternateScreen(parameters []byte) string {
+	switch string(parameters) {
+	case "?47", "?1047", "?1049":
+		return string(parameters[1:])
+	default:
+		return ""
+	}
+}
+
+func (h *history) retain(data []byte) {
 	if h.data == nil {
 		h.data = make([]byte, historyLimit)
 	}
-	for _, value := range text {
+	for _, value := range data {
 		if h.length == len(h.data) {
-			h.data[h.start] = value
-			h.start = (h.start + 1) % len(h.data)
-			h.truncated = true
-		} else {
-			h.data[(h.start+h.length)%len(h.data)] = value
-			h.length++
+			h.discardOldest()
+		}
+		h.data[(h.start+h.length)%len(h.data)] = value
+		h.length++
+	}
+}
+
+func (h *history) discardOldest() {
+	discard := 1
+	if h.data[h.start] == '\x1b' {
+		// Stored escapes are complete CSIs. Drop the whole command so its
+		// parameters cannot reappear as printable text after truncation.
+		var sequence [64]byte
+		for i := range sequence {
+			value := h.data[(h.start+2+i)%len(h.data)]
+			sequence[i] = value
+			if value >= 0x40 && value <= 0x7e {
+				discard = i + 3
+				if mode := alternateScreen(sequence[:i]); mode != "" {
+					if value == 'h' {
+						h.initialAlt = mode
+					} else {
+						h.initialAlt = ""
+					}
+				}
+				break
+			}
 		}
 	}
+	h.start = (h.start + discard) % len(h.data)
+	h.length -= discard
+	h.truncated = true
 }
 
 func (h *history) snapshot() ([]byte, bool) {
@@ -44,6 +130,9 @@ func (h *history) snapshot() ([]byte, bool) {
 		for len(result) > 0 && result[0] >= 0x80 && result[0] <= 0xbf {
 			result = result[1:]
 		}
+	}
+	if h.initialAlt != "" {
+		result = append([]byte("\x1b[?"+h.initialAlt+"h"), result...)
 	}
 	return result, h.truncated
 }
@@ -60,16 +149,6 @@ type replayFilter struct {
 	state byte
 	osc   bool
 	utf8  int
-}
-
-func (f *replayFilter) text(data []byte) []byte {
-	result := make([]byte, 0, len(data))
-	for _, value := range data {
-		if f.step(value) {
-			result = append(result, value)
-		}
-	}
-	return result
 }
 
 func (f *replayFilter) step(value byte) bool {

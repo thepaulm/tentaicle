@@ -178,6 +178,12 @@ func readAttachment(ctx context.Context, wire Wire, session *Session, size Size,
 }
 
 func writeAttachment(ctx context.Context, wire Wire, run *runningProgram, sub *subscriber, replay []byte, truncated bool, exiting *atomic.Bool, ack <-chan struct{}) error {
+	if replay != nil {
+		// Replayed cursor coordinates are relative to a clean screen.
+		if err := send(ctx, wire, frameOutput, []byte("\x1b[0m\x1b[H\x1b[2J")); err != nil {
+			return err
+		}
+	}
 	if truncated {
 		if err := send(ctx, wire, frameOutput, []byte("\r\n[tentaicle: earlier output discarded]\r\n")); err != nil {
 			return err

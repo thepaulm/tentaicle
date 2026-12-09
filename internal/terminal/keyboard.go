@@ -94,10 +94,7 @@ func (s keyboardStack) restore() string {
 func (m *keyboardModes) restore() string {
 	main := m.main.restore()
 	if m.altScreen != "" {
-		alt := m.alt.restore()
-		if alt != "" || main != "" {
-			return alt + "\x1b[?" + m.altScreen + "l" + main
-		}
+		return m.alt.restore() + "\x1b[?" + m.altScreen + "l" + main
 	}
 	return main
 }

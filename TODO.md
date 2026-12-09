@@ -14,7 +14,7 @@ An empty Tentaicle allow-list must deny everyone.
 ## Implemented and checked locally
 
 - [x] Persistent PTY sessions; Ctrl-B then `d` detaches without exiting the shell.
-- [x] Bounded, in-memory plain-text replay with terminal control filtering.
+- [x] Bounded, in-memory terminal replay with display controls and filtering for terminal queries.
 - [x] Google authorization-code login with state, nonce, PKCE, and verified ID
   tokens; reject unlisted identities at the callback before issuing credentials.
 - [x] Browser approval for desktop clients and named remote enrollment, including

@@ -82,7 +82,11 @@ func (host *Host) subscribe(start Start) (*runningProgram, *subscriber, []byte, 
 	ctx, cancel := context.WithCancel(host.ctx)
 	sub := &subscriber{ctx: ctx, cancel: cancel, output: make(chan []byte, 4)}
 	run.mu.Lock()
-	text, truncated := run.history.snapshot()
+	var replay []byte
+	var truncated bool
+	if !newRun {
+		replay, truncated = run.history.snapshot()
+	}
 	sub.filter = run.history.filter
 	sub.resync = sub.filter.state != 0 || sub.filter.utf8 != 0
 	run.subscriber = sub
@@ -91,7 +95,7 @@ func (host *Host) subscribe(start Start) (*runningProgram, *subscriber, []byte, 
 	if newRun {
 		go run.pump(host.ctx)
 	}
-	return run, sub, text, truncated, nil
+	return run, sub, replay, truncated, nil
 }
 
 func (host *Host) unsubscribe(run *runningProgram, sub *subscriber) {
@@ -127,8 +131,8 @@ func (run *runningProgram) pump(ctx context.Context) {
 			run.history.append(buffer[:n])
 			sub := run.subscriber
 			if sub != nil && sub.resync {
-				// Replay deliberately drops control sequences. If attachment
-				// begins halfway through one, drop its live remainder as well.
+				// A replay snapshot contains only complete control sequences.
+				// Drop the live remainder of any sequence in progress at attach.
 				live = nil
 				for index, value := range buffer[:n] {
 					sub.filter.step(value)

@@ -14,6 +14,7 @@ func TestKeyboardModeRestoration(t *testing.T) {
 		{"nested push", "\x1b[>3u\x1b[>1u", "\x1b[<2u"},
 		{"direct flags", "\x1b[=3u", "\x1b[=0u"},
 		{"alternate screen", "\x1b[>1u\x1b[?1049h\x1b[>3u", "\x1b[<1u\x1b[?1049l\x1b[<1u"},
+		{"alternate screen without keyboard changes", "\x1b[?1049h", "\x1b[?1049l"},
 		{"cleaned alternate screen", "\x1b[?1049h\x1b[>3u\x1b[<u\x1b[?1049l", ""},
 		{"control string", "\x1b]0;title\x1b[>3u\a", ""},
 		{"query only", "\x1b[?u", ""},
