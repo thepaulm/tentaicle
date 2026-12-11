@@ -23,9 +23,16 @@ type Program struct {
 	Args []string
 }
 type Start struct {
-	Size Size   `json:"size"`
-	Term string `json:"term"`
-	Lang string `json:"lang,omitempty"`
+	Size     Size   `json:"size"`
+	Term     string `json:"term"`
+	Lang     string `json:"lang,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Target   string `json:"target,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Takeover bool   `json:"takeover,omitempty"`
+	Key      string `json:"resume_key,omitempty"`
+	Offset   uint64 `json:"offset,omitempty"`
+	id       string
 }
 
 type Session struct {
@@ -41,7 +48,10 @@ func (program Program) Validate() error {
 		return errors.New("run the remote agent as your regular user, not root")
 	}
 	if program.Path == "" {
-		return errors.New("a remote program is required")
+		if len(program.Args) != 0 {
+			return errors.New("program arguments require --program")
+		}
+		return nil
 	}
 	_, err := resolveProgram(program.Path)
 	return err
@@ -86,8 +96,11 @@ func environment(account *user.User, start Start) ([]string, error) {
 	if err := validateStart(start); err != nil {
 		return nil, err
 	}
+	if start.id == "" {
+		start.id = "connection"
+	}
 	env := []string{"HOME=" + account.HomeDir, "USER=" + account.Username, "LOGNAME=" + account.Username, "PATH=" + defaultPath,
-		"SHELL=" + loginShell(account), "TERM=" + start.Term, "TENTAICLE_SESSION=connection"}
+		"SHELL=" + loginShell(account), "TERM=" + start.Term, "TENTAICLE_SESSION=" + start.id}
 	if start.Lang != "" {
 		env = append(env, "LANG="+start.Lang)
 	}
@@ -98,13 +111,16 @@ func Launch(program Program, start Start) (*Session, error) {
 	if err := program.Validate(); err != nil {
 		return nil, err
 	}
-	path, err := resolveProgram(program.Path)
-	if err != nil {
-		return nil, err
-	}
 	account, err := user.Current()
 	if err != nil {
 		return nil, fmt.Errorf("look up account: %w", err)
+	}
+	if program.Path == "" {
+		program = Program{Path: loginShell(account), Args: []string{"-l"}}
+	}
+	path, err := resolveProgram(program.Path)
+	if err != nil {
+		return nil, err
 	}
 	env, err := environment(account, start)
 	if err != nil {

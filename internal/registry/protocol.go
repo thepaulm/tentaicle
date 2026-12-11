@@ -3,7 +3,10 @@
 // and credential stores.
 package registry
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
 	Version    = 1
@@ -16,11 +19,19 @@ type ICEServer struct {
 	Credential string   `json:"credential,omitempty"`
 }
 
+type SessionSummary struct {
+	ID      string    `json:"id"`
+	Name    string    `json:"name,omitempty"`
+	State   string    `json:"state"`
+	Created time.Time `json:"created"`
+}
+
 type Machine struct {
-	Name   string `json:"name"`
-	Online bool   `json:"online"`
-	Busy   bool   `json:"busy"`
-	Mode   string `json:"mode,omitempty"`
+	Name     string `json:"name"`
+	Online   bool   `json:"online"`
+	Busy     bool   `json:"busy"`
+	Mode     string `json:"mode,omitempty"`
+	LastSeen int64  `json:"last_seen,omitempty"`
 }
 
 type Message struct {
@@ -30,10 +41,13 @@ type Message struct {
 	Machine      string            `json:"machine,omitempty"`
 	ConnectionID string            `json:"connection_id,omitempty"`
 	Description  json.RawMessage   `json:"description,omitempty"`
+	Sessions     []SessionSummary  `json:"sessions,omitempty"`
 	Machines     []Machine         `json:"machines,omitempty"`
 	ICEServers   []ICEServer       `json:"ice_servers,omitempty"`
+	Path         string            `json:"path,omitempty"`
 	Code         string            `json:"code,omitempty"`
 	Mode         string            `json:"mode,omitempty"`
+	Concurrent   bool              `json:"concurrent,omitempty"`
 	Grant        string            `json:"grant,omitempty"`
 	User         string            `json:"user,omitempty"`
 	Identity     string            `json:"identity,omitempty"`
@@ -48,6 +62,7 @@ type Credential struct {
 	User      string `json:"user"`
 	Role      string `json:"role"`
 	Machine   string `json:"machine,omitempty"`
+	LastSeen  int64  `json:"-"`
 }
 
 type Config struct {

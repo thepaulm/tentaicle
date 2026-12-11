@@ -12,11 +12,13 @@ import (
 	"errors"
 	"html/template"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -27,7 +29,11 @@ import (
 type Config struct {
 	PublicURL             string               `json:"public_url"`
 	GoogleCredentialsFile string               `json:"google_credentials_file"`
+	NextSigningKeyFile    string               `json:"next_signing_key_file,omitempty"`
 	SigningKeyFile        string               `json:"signing_key_file"`
+	TURNMode              string               `json:"turn_mode,omitempty"`
+	TURNSecretFile        string               `json:"turn_shared_secret_file,omitempty"`
+	TURNTTL               int64                `json:"turn_credential_ttl_seconds,omitempty"`
 	ICEServers            []registry.ICEServer `json:"ice_servers,omitempty"`
 }
 
@@ -69,6 +75,7 @@ type Service struct {
 	Origin     string
 	signingKey ed25519.PrivateKey
 	keyID      string
+	keys       atomic.Pointer[signingKeys]
 	oauth      oauth2.Config
 	oauthHTTP  *http.Client
 	verify     verifyGoogle
@@ -108,11 +115,7 @@ func NewService(ctx context.Context, cfg Config, store *Store) (*Service, error)
 	if !found {
 		return nil, errors.New("Google client JSON must include the exact public /v1/auth/google/callback redirect URI")
 	}
-	keyData, err := registry.ReadPrivateFile(cfg.SigningKeyFile)
-	if err != nil {
-		return nil, err
-	}
-	key, err := DecodePrivateKey(keyData)
+	keys, err := LoadSigningKeys(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +125,8 @@ func NewService(ctx context.Context, cfg Config, store *Store) (*Service, error)
 		return nil, errors.New("cannot discover Google's identity provider over HTTPS")
 	}
 	verifier := provider.Verifier(&oidc.Config{ClientID: google.Web.ClientID, SupportedSigningAlgs: []string{oidc.RS256}})
-	s := newService(store, origin, key)
+	s := newService(store, origin, keys.current.private)
+	s.SetSigningKeys(keys)
 	s.oauth = oauth2.Config{ClientID: google.Web.ClientID, ClientSecret: google.Web.ClientSecret, Endpoint: provider.Endpoint(), RedirectURL: callback, Scopes: []string{oidc.ScopeOpenID, "email"}}
 	s.oauthHTTP = httpClient
 	s.verify = googleVerifier(verifier, httpClient)
@@ -445,6 +449,13 @@ func (s *Service) startGoogle(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.oauth.AuthCodeURL(state, options...), http.StatusSeeOther)
 }
 func (s *Service) googleCallback(w http.ResponseWriter, r *http.Request) {
+	event, user := "google_login_denied", ""
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), time.Second)
+		defer cancel()
+		_ = storeAccessEvent(ctx, s.Store.db, event, user, "", "")
+		slog.Info("Google login", "result", event)
+	}()
 	state := r.URL.Query().Get("state")
 	if len(state) > 128 {
 		deny(w, http.StatusForbidden)
@@ -490,7 +501,7 @@ func (s *Service) googleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Check allow-list membership and stable Google subject before issuing a ticket.
-	user, err := s.Store.acceptIdentity(ctx, identity.Identity)
+	user, err = s.Store.acceptIdentity(ctx, identity.Identity)
 	if err != nil {
 		deny(w, http.StatusForbidden)
 		return
@@ -526,6 +537,7 @@ func (s *Service) googleCallback(w http.ResponseWriter, r *http.Request) {
 		sum := sha256.Sum256(a.PublicKey)
 		keyFingerprint = hex.EncodeToString(sum[:])
 	}
+	event = "google_login_verified"
 	s.render(w, http.StatusOK, pageData{Title: "Approve Tentaicle", Email: identity.Identity.Email, Name: a.Name, Kind: a.Kind, Code: a.Code, Ticket: ticket, Replacing: oldAgent != "", Fingerprint: keyFingerprint})
 }
 func (s *Service) approveBrowser(w http.ResponseWriter, r *http.Request) {

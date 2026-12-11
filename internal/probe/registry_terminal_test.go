@@ -146,8 +146,10 @@ func testRegistryTerminalClients(t *testing.T, approved bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Wait for the new registration as well as available presence. The
-			// old socket can briefly appear idle while its teardown completes.
+			// The test registry still uses a fresh socket after each attachment.
+			if approved {
+				registrations = 1
+			}
 			logs.mu.Lock()
 			registered := bytes.Count(logs.Buffer.Bytes(), []byte(`registered machine "remote-test"`)) >= registrations
 			logs.mu.Unlock()
@@ -161,9 +163,8 @@ func testRegistryTerminalClients(t *testing.T, approved bool) {
 			}
 		}
 	}
-	for attempt := 0; attempt < 3; attempt++ {
-		t.Logf("attachment %d", attempt+1)
-		waitAvailable(attempt + 1)
+	open := func() (*websocket.Conn, *probePeer, peerChannel) {
+		t.Helper()
 		ws, _, err := dialClient()
 		if err != nil {
 			t.Fatal(err)
@@ -218,6 +219,12 @@ func testRegistryTerminalClients(t *testing.T, approved bool) {
 				t.Fatal(err)
 			}
 		}
+		return ws, peer, channel
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		t.Logf("attachment %d", attempt+1)
+		waitAvailable(attempt + 1)
+		ws, peer, channel := open()
 		master, slave := localTTY(t)
 		clientCtx, stopClient := context.WithCancel(ctx)
 		done := make(chan error, 1)
@@ -249,6 +256,18 @@ func testRegistryTerminalClients(t *testing.T, approved bool) {
 			t.Fatal(err)
 		}
 		expectTTY(t, master, expected)
+		if attempt == 0 && approved {
+			listWS, listPeer, listChannel := open()
+			sessions, err := terminal.RequestSessions(ctx, listChannel.terminal, terminal.Start{Action: "list"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(sessions) != 1 || sessions[0].State != "attached remotely" {
+				t.Fatalf("unexpected live session inventory: %+v", sessions)
+			}
+			listPeer.Close()
+			listWS.CloseNow()
+		}
 		if attempt == 0 {
 			detach := "\x02d"
 			if approved {
@@ -275,4 +294,37 @@ func testRegistryTerminalClients(t *testing.T, approved bool) {
 		ws.CloseNow()
 	}
 	waitAvailable(4)
+	if approved {
+		options := registryOptions{origin: server.URL, machine: "remote-test", terminal: true, account: accounts["client"]}
+		dial := func(attempt context.Context) (terminal.RemoteConnection, error) {
+			return redialTerminal(ctx, attempt, options, logger)
+		}
+		first, err := dial(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer first.Close()
+		master, slave := localTTY(t)
+		actual := make(chan error, 1)
+		go func() {
+			actual <- terminal.ReconnectingClient(ctx, first, dial, slave, slave, terminal.Start{Action: "new", Name: "recover"})
+		}()
+		if _, err := io.WriteString(master, "RECOVERY=kept; printf '\\nREADY_TO_DROP\\n'; sleep 1; printf '\\nRECOVERY:%s\\n' \"$RECOVERY\"\n"); err != nil {
+			t.Fatal(err)
+		}
+		expectTTY(t, master, "\r\nREADY_TO_DROP\r\n")
+		first.Close()
+		expectTTY(t, master, "\r\nRECOVERY:kept\r\n")
+		if _, err := io.WriteString(master, "exit\n"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-actual:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("reconnected terminal did not deliver program exit")
+		}
+	}
 }

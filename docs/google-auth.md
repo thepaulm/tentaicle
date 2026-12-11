@@ -322,9 +322,30 @@ The coordinator stores token hashes, not plaintext refresh or access credentials
 Back up the private SQLite database consistently, together with its separate
 signing key and OAuth configuration; never place them in the source repository.
 
-This first deployment uses a single signing key in a private file. Live signing
-key rotation with a current/next key set, AWS Secrets Manager integration, durable
-access-event retention, and automated database backup/restore remain planned.
-The coordinator remains the trusted authorization authority. Mac binaries are
-cross-built; macOS runtime validation and live Google login require deployment
-verification.
+## Operations
+
+`/healthz` reports liveness and `/readyz` checks the SQLite connection.
+The coordinator retains access-event metadata for 30 days. Backups run daily
+in UTC under the state directory's `backups/` folder. The latest seven daily
+copies are retained. Run `tentaicle-server backup --state-dir <directory>`
+as the coordinator's OS user to take today's backup on demand.
+
+For signing-key rotation, generate a fresh key and set `next_signing_key_file`
+to its private file. Reload the registry with SIGHUP. Promote it by swapping
+`signing_key_file` and `next_signing_key_file` and reloading again. Leave the
+previous key in the next slot until existing connections using it have ended.
+Then remove the next slot and reload. New grants use the current key. Active
+leases continue using the key assigned when their connection began.
+
+For coturn shared-secret authentication, set `turn_mode` to `shared-secret`
+and `turn_shared_secret_file` to a private file containing the TURN secret.
+List the `turn:` and `stun:` URLs in `ice_servers` and omit static username
+and password fields. The coordinator issues TURN credentials for 24 hours by
+default. Override this with `turn_credential_ttl_seconds`. To use static
+credentials, set `turn_mode` to `static` and supply the username and
+credential with the TURN URLs. Verify relay from a different network with
+`tentaicle doctor --relay-only <machine>`.
+
+See the [AWS deployment guide](aws.md) for Secrets Manager and volume snapshots.
+Live Google login, the deployment's TURN service, and macOS runtime behavior
+require validation on the target setup.

@@ -114,15 +114,11 @@ from this desktop.
     Confirm certificate renewal reloads Nginx and the new registry starts after
     an EC2 reboot. Keep secrets and database backups outside Git.
 
-## Subsequent goals
+## Remaining deployment validation
 
-- [ ] Test two genuinely separate networks and forced TURN relay on the deployed
-  setup; add relay ports and credentials when enabling that test.
-- [ ] Validate macOS runtime behavior; cross-compilation alone is insufficient.
-- [ ] Add automated, consistent SQLite backups and test restoration.
-- [ ] Add AWS Secrets Manager integration and current/next signing-key rotation.
-  The current implementation uses one signing key in a private file.
-- [ ] Add durable access-event metadata without terminal contents or credentials.
-- [ ] Continue the remaining [implementation plan](PLAN.md): background agent
-  management, multiple sessions, local attachment, takeover, automatic client
-  reconnect with input sequencing/output offsets, and deployment automation.
+- [ ] Run a clean Terraform deployment in the target AWS account and verify
+  snapshots, recovery on a replacement host, and stable DNS after stop/start.
+- [ ] Verify Google browser approval end to end, including allow-list rejection
+  and enrollment reuse, with the deployed coordinator.
+- [ ] Test direct and forced TURN paths across two separate networks.
+- [ ] Validate macOS terminal behavior, sleep inhibition, and SSH logout survival.

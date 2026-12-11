@@ -23,6 +23,10 @@ const (
 	frameExitAck
 	frameRedraw
 	frameDetached
+	frameSessions
+	frameSequencedInput
+	frameInputAck
+	frameOffsetOutput
 )
 
 const maxFrameSize = 16 * 1024
@@ -81,3 +85,7 @@ type ExitError struct{ Code int }
 
 func (e *ExitError) Error() string { return "remote program exited unsuccessfully" }
 func (e *ExitError) ExitCode() int { return e.Code }
+
+func encodeCounter(counter uint64) []byte {
+	return binary.BigEndian.AppendUint64(nil, counter)
+}

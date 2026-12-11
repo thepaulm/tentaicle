@@ -41,14 +41,14 @@ func main() {
 
 func command(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: tentaicle-server serve|keygen|users|probe-init|probe [flags]")
+		return errors.New("usage: tentaicle-server serve|keygen|users|backup|probe-init|probe [flags]")
 	}
 	if args[0] == "--help" || args[0] == "-h" {
-		fmt.Println("usage: tentaicle-server serve|keygen|users|probe-init|probe [flags]\nserve: Google-authenticated registry behind an HTTPS proxy\nusers: add, list, or remove allowed Google accounts\nkeygen: create a private grant-signing key\nprobe-init, probe: separate scoped-token test mode")
+		fmt.Println("usage: tentaicle-server serve|keygen|users|backup|probe-init|probe [flags]\nserve: Google-authenticated registry behind an HTTPS proxy\nusers: add, list, or remove allowed Google accounts\nkeygen: create a private grant-signing key\nbackup: take a private daily SQLite backup\nprobe-init, probe: separate scoped-token test mode")
 		return nil
 	}
 	switch args[0] {
-	case "serve", "users", "keygen":
+	case "serve", "users", "keygen", "backup":
 		return authenticatedCommand(args)
 	case "probe-init":
 		flags := flag.NewFlagSet("probe-init", flag.ContinueOnError)
@@ -107,7 +107,7 @@ func command(args []string) error {
 		}
 		return err
 	default:
-		return errors.New("unknown command; use serve, users, keygen, probe-init, or probe")
+		return errors.New("unknown command; use serve, users, keygen, backup, probe-init, or probe")
 	}
 }
 

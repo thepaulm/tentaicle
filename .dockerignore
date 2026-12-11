@@ -1,0 +1,16 @@
+**
+!go.mod
+!go.sum
+!deploy/
+!deploy/Dockerfile
+!cmd/
+!cmd/tentaicle-server/
+!cmd/tentaicle-server/*.go
+!internal/
+!internal/auth/
+!internal/registry/
+!internal/terminal/
+!internal/auth/*.go
+!internal/registry/*.go
+!internal/terminal/*.go
+**/*_test.go

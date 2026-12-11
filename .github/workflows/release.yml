@@ -50,3 +50,31 @@ jobs:
           fi
           gh release upload "$tag" bin/github-release/tentaicle-*.tar.gz bin/github-release/SHA256SUMS --clobber
           gh release edit "$tag" --draft=false
+
+  coordinator:
+    if: vars.TENTAICLE_ECR_ROLE_ARN != '' && vars.TENTAICLE_ECR_REPOSITORY != ''
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REPOSITORY: ${{ vars.TENTAICLE_ECR_REPOSITORY }}
+      AWS_REGION: ${{ vars.TENTAICLE_AWS_REGION || 'us-west-2' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: ${{ vars.TENTAICLE_ECR_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Publish coordinator image
+        shell: bash
+        run: |
+          registry=$(aws ecr describe-repositories --repository-names "$REPOSITORY" --query 'repositories[0].repositoryUri' --output text)
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${registry%%/*}"
+          docker build --platform linux/amd64 --file deploy/Dockerfile --tag "$registry:$GITHUB_REF_NAME" .
+          docker push "$registry:$GITHUB_REF_NAME"
+          digest=$(aws ecr describe-images --repository-name "$REPOSITORY" --image-ids "imageTag=$GITHUB_REF_NAME" --query 'imageDetails[0].imageDigest' --output text)
+          printf 'Published coordinator image `%s@%s`\n' "$registry" "$digest" >> "$GITHUB_STEP_SUMMARY"

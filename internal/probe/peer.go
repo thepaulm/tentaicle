@@ -16,6 +16,7 @@ import (
 )
 
 type peerChannel struct {
+	path     string
 	data     *webrtc.DataChannel
 	terminal *transport.Channel
 }
@@ -101,7 +102,7 @@ func newPeer(ctx context.Context, config webrtc.Configuration, loopback, relay, 
 				return
 			}
 			select {
-			case ready <- peerChannel{data: dc, terminal: wire}:
+			case ready <- peerChannel{data: dc, terminal: wire, path: path}:
 			default:
 			}
 		})

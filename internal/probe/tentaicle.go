@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -20,16 +21,23 @@ import (
 const tentaicleUsage = `usage: tentaicle login [flags]
        tentaicle logout [flags]
        tentaicle agent enroll [flags]
-       tentaicle agent run [flags] -- [program arguments]
+       tentaicle agent run|start [flags] -- [program arguments]
+       tentaicle agent stop|status [flags]
+       tentaicle local new|sessions [flags]
+       tentaicle local attach [flags] <session>
        tentaicle machines [flags]
-       tentaicle connect [flags] <machine>
+       tentaicle doctor [flags] [machine]
+       tentaicle connect [flags] [machine]
+       tentaicle sessions [--json] <machine>
+       tentaicle attach [--takeover] <machine> <session>
+       tentaicle terminate <machine> <session>
        tentaicle devices [flags]
        tentaicle device revoke [flags] <device-id>
        tentaicle machine revoke [flags] <machine>
        tentaicle users add [flags] <google-email>
 
 shared flags: --registry <https-origin> --state-dir <private-directory>
-agent run flags: --name <machine> (--program <executable> | --agent <bash-command>) [--replace]
+agent run flags: --name <machine> [--program <executable> | --agent <bash-command>] [--replace]
 Google agent identities are saved separately by machine name.
 Google agent enrollment uses your saved login, or accepts --registry and --approver-email.
 test mode only: --token-file <file> --registry-ca <file>
@@ -63,7 +71,7 @@ func Tentaicle(args []string) int {
 func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) error {
 	command := args[0]
 	args = args[1:]
-	if command == "agent" || command == "device" || command == "machine" || command == "users" {
+	if command == "agent" || command == "device" || command == "machine" || command == "users" || command == "local" {
 		if len(args) == 0 {
 			return errors.New(tentaicleUsage)
 		}
@@ -71,10 +79,11 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		args = args[1:]
 	}
 	switch command {
-	case "login", "logout", "agent run", "agent enroll", "machines", "connect", "devices", "device revoke", "machine revoke", "users add":
+	case "login", "logout", "agent run", "agent start", "agent stop", "agent status", "agent enroll", "machines", "connect", "devices", "device revoke", "machine revoke", "users add", "sessions", "attach", "terminate", "local new", "local sessions", "local attach", "doctor":
 	default:
 		return errors.New("unknown tentaicle command")
 	}
+	args = moveTakeoverFlag(command, args)
 	flags := flag.NewFlagSet("tentaicle "+command, flag.ContinueOnError)
 	origin := flags.String("registry", os.Getenv("TENTAICLE_REGISTRY_URL"), "HTTPS registry origin (saved after login/enrollment)")
 	stateDir := flags.String("state-dir", "", "private identity directory")
@@ -84,7 +93,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	name := flags.String("name", "", "machine name or login device label")
 	program := flags.String("program", "", "program to run on this agent, e.g. /bin/bash")
 	var agentCommand string
-	if command == "agent run" {
+	if command == "agent run" || command == "agent start" {
 		flags.Func("agent", "command to run with /bin/bash -ic, e.g. codex", func(value string) error {
 			if strings.TrimSpace(value) == "" {
 				return errors.New("a Bash command is required")
@@ -96,13 +105,79 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	approver := flags.String("approver-email", "", "Google email to approve this agent enrollment (defaults to the signed-in account)")
 	replace := flags.Bool("replace", false, "explicitly replace a machine after browser approval")
 	jsonOutput := flags.Bool("json", false, "output listings as JSON")
+	takeover := flags.Bool("takeover", false, "take over an attached session")
+	newSession := flags.Bool("new", false, "create a new session when connecting")
+	inhibit := flags.Bool("inhibit-sleep", false, "inhibit idle sleep while the agent runs")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	agent := command == "agent run" || command == "agent enroll"
+	runAgent := command == "agent run" || command == "agent start"
+	agent := runAgent || command == "agent enroll"
+	local := strings.HasPrefix(command, "local ") || command == "agent stop" || command == "agent status"
+	if !local {
+		config, err := readUserConfig()
+		if err != nil {
+			return err
+		}
+		if *origin == "" && !flagVisits(flags)["registry"] {
+			*origin = config.Registry
+		}
+		*relay, err = configBool(flags, "relay-only", "TENTAICLE_RELAY_ONLY", config.RelayOnly)
+		if err != nil {
+			return err
+		}
+		if runAgent {
+			*inhibit, err = configBool(flags, "inhibit-sleep", "TENTAICLE_INHIBIT_SLEEP", config.InhibitSleep)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if *inhibit && !runAgent {
+		return errors.New("--inhibit-sleep requires agent start or run")
+	}
+	if *takeover && command != "attach" && command != "local attach" {
+		return errors.New("--takeover requires attach")
+	}
+	if *newSession && command != "connect" {
+		return errors.New("--new requires connect")
+	}
+	if local {
+		if *stateDir == "" {
+			agentName := *name
+			if command == "local new" {
+				agentName = ""
+			}
+			dir, err := auth.DefaultAgentStateDir(agentName)
+			if err != nil {
+				return err
+			}
+			*stateDir = dir
+		}
+		switch command {
+		case "agent stop", "agent status":
+			if flags.NArg() != 0 {
+				return errors.New("unexpected positional arguments")
+			}
+			return agentStatus(ctx, *stateDir, command == "agent stop")
+		case "local attach":
+			if flags.NArg() != 1 {
+				return errors.New("local attach requires a session")
+			}
+			return localCommand(ctx, *stateDir, terminal.Start{Action: "attach", Target: flags.Arg(0), Takeover: *takeover}, false)
+		default:
+			if flags.NArg() != 0 {
+				return errors.New("unexpected positional arguments")
+			}
+			if command == "local new" {
+				return localCommand(ctx, *stateDir, terminal.Start{Action: "new", Name: *name}, false)
+			}
+			return localCommand(ctx, *stateDir, terminal.Start{Action: "list"}, *jsonOutput)
+		}
+	}
 	if *approver != "" && (!agent || *token != "") {
 		return errors.New("--approver-email is only valid for Google agent enrollment")
 	}
@@ -113,18 +188,30 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		return errors.New("--replace is only valid for agent enrollment")
 	}
 	switch command {
-	case "connect", "device revoke", "machine revoke", "users add":
+	case "doctor":
+		if flags.NArg() > 1 || *relay && flags.NArg() != 1 {
+			return errors.New("doctor accepts one machine; --relay-only requires it")
+		}
+	case "connect":
+		if flags.NArg() > 1 || flags.NArg() == 0 && !interactive() {
+			return errors.New("connect requires a machine outside an interactive terminal")
+		}
+	case "attach", "terminate":
+		if flags.NArg() != 2 {
+			return errors.New("command requires a machine and session")
+		}
+	case "sessions", "device revoke", "machine revoke", "users add":
 		if flags.NArg() != 1 {
 			return errors.New("command requires one target; put flags before the target")
 		}
-	case "agent run":
+	case "agent run", "agent start":
 	default:
 		if flags.NArg() != 0 {
 			return errors.New("unexpected positional arguments")
 		}
 	}
 	selectedProgram := terminal.Program{Path: *program, Args: flags.Args()}
-	if command == "agent run" {
+	if runAgent {
 		if agentCommand != "" {
 			if *program != "" || flags.NArg() != 0 {
 				return errors.New("--agent cannot be combined with --program or trailing program arguments")
@@ -229,7 +316,14 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 				request = map[string]string{"kind": "agent", "name": flags.Arg(0)}
 			}
 			return client.Authenticated(ctx, http.MethodPost, "/v1/auth/revoke", request, nil)
-		case "agent run", "agent enroll":
+		case "doctor":
+			return doctor(ctx, options, flags.Arg(0), logger)
+		case "agent run", "agent start", "agent enroll":
+			lock, err := lockAgent(client.Dir)
+			if err != nil {
+				return err
+			}
+			defer lock.Close()
 			machine := *name
 			if machine == "" {
 				if saved, err := auth.LoadState(client.Dir, "agent"); err == nil {
@@ -263,7 +357,34 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			if command == "agent enroll" {
 				return nil
 			}
-			options.register = machine
+			if command == "agent start" {
+				if enabled, _ := logoutKillsProcesses(ctx); enabled {
+					logger.Print("logind KillUserProcesses=yes may stop the agent when you log out")
+				}
+				lock.Close()
+				return startAgent(ctx, client.Dir, client.Origin, machine, *ca, *relay, *inhibit, selectedProgram)
+			}
+			options.register, options.stateDir = machine, client.Dir
+			if agentReadyFile() != nil {
+				logFile := &agentLog{dir: client.Dir}
+				logger.SetOutput(logFile)
+				defer logFile.Close()
+			}
+			if *inhibit {
+				if err := writeAgentMarker(client.Dir, "inhibiting", []byte("requested\n")); err != nil {
+					return err
+				}
+				defer os.Remove(filepath.Join(client.Dir, "inhibiting"))
+				release, err := inhibitSleep(ctx)
+				if err != nil {
+					logger.Printf("sleep inhibition unavailable: %v", err)
+				} else {
+					defer release()
+					if err := writeAgentMarker(client.Dir, "inhibiting", []byte("active\n")); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
 	switch command {
@@ -271,8 +392,33 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		options.machines = true
 	case "connect":
 		options.machine = flags.Arg(0)
+		options.chooseMachine = options.machine == ""
+		options.pickSession = options.chooseMachine && !*newSession && *token == ""
+		if *newSession || *name != "" {
+			options.request = terminal.Start{Action: "new", Name: *name}
+			options.pickSession = false
+		}
+	case "sessions":
+		options.machine = flags.Arg(0)
+		options.request = terminal.Start{Action: "list"}
+	case "attach":
+		options.machine = flags.Arg(0)
+		options.request = terminal.Start{Action: "attach", Target: flags.Arg(1), Takeover: *takeover}
+	case "terminate":
+		options.machine = flags.Arg(0)
+		options.request = terminal.Start{Action: "terminate", Target: flags.Arg(1)}
 	}
 	return runRegistry(ctx, options, logger)
+}
+
+func moveTakeoverFlag(command string, args []string) []string {
+	if command != "attach" && command != "local attach" {
+		return args
+	}
+	if len(args) == 0 || args[len(args)-1] != "--takeover" {
+		return args
+	}
+	return append([]string{"--takeover"}, args[:len(args)-1]...)
 }
 
 func savedAgentRegistry(agentDir, loginDir string) (string, error) {

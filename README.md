@@ -64,11 +64,12 @@ credentials automatically.
 
    ```sh
    tentaicle login --registry https://registry.example.com:43817
-   tentaicle agent run --name office-pc --program /bin/bash -- -l
+   tentaicle agent start --name office-pc
    ```
 
-   Follow any browser approval prompt for the first enrollment. Leave the
-   agent running. Later starts with the same name reuse that enrollment.
+   Follow the browser approval prompt on first enrollment. Later starts reuse
+   the enrollment. The agent runs in the background under your OS account.
+   Use `tentaicle agent status` to check it or `tentaicle agent stop` to stop it.
 
    To open directly into Codex or Claude, use `--agent codex` or
    `--agent claude` in place of the `--program` option and its arguments.
@@ -83,14 +84,45 @@ credentials automatically.
    ```
 
 Press **Ctrl-B**, release both keys, then press **d** to detach. Run the same
-`connect` command to resume the program. Each named agent supports one running
-program with one attached client at a time. Stopping the agent ends the program.
+`connect` command to resume the default session. With no machine argument,
+`tentaicle connect` offers a picker for available machines and sessions.
+
+```sh
+tentaicle connect --new --name work office-pc
+tentaicle sessions --json office-pc
+tentaicle attach office-pc work
+tentaicle terminate office-pc work
+```
+
+On the agent's computer, use `tentaicle local new --name work`, `tentaicle local sessions`,
+or `tentaicle local attach work`. Local commands work during a coordinator outage.
+Each agent supports up to eight running sessions and one client per session.
+Add `--takeover` to an attach command to
+displace the current client. If you've enrolled several agents on the same
+computer, use `--state-dir` to select one when creating a local session.
+
+Sessions survive detachment and brief network interruptions. Updated clients and
+coordinators can reconnect for up to a minute and replay missed output. A session
+keeps the `TERM` it was created with. Stopping or restarting the agent ends its sessions.
+
+Use `tentaicle doctor office-pc` to test sign-in and WebRTC, or add
+`--relay-only` before the machine name to require TURN. Use
+`tentaicle agent start --inhibit-sleep` to request idle-sleep inhibition.
+Linux logout survival depends on the host's logind settings.
+
+The per-user `tentaicle/config.json` can set `registry`, `relay_only`, and
+`inhibit_sleep`. Place it under `$XDG_CONFIG_HOME` (default `~/.config`) on
+Linux or `~/Library/Application Support` on macOS. The corresponding
+`TENTAICLE_REGISTRY_URL`, `TENTAICLE_RELAY_ONLY`, and
+`TENTAICLE_INHIBIT_SLEEP` environment variables override the file, and command
+flags override both.
 
 ## Administration and integrations
 
 - [Manage access](docs/google-auth.md#invite-users-as-a-registry-administrator)
   to let other Google accounts enroll remotes in their own namespaces.
 - [Connect from Herdr](docs/herdr.md) to open an enrolled remote in a local tab or split.
+- [Deploy the coordinator on AWS](docs/aws.md)
 - [Architecture and roadmap](PLAN.md)
 
 ## Development checks

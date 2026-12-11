@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+apt-get -o Acquire::Retries=20 update
+DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=20 install -y docker.io caddy jq
+if ! /usr/bin/snap list amazon-ssm-agent >/dev/null 2>&1; then
+  /usr/bin/snap install amazon-ssm-agent --classic
+fi
+systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service
+/usr/bin/snap install aws-cli --classic
+
+install -d -m 0700 /etc/tentaicle
+base64 -d > /etc/tentaicle/service.json <<'CONFIG'
+${base64encode(config)}
+CONFIG
+base64 -d > /etc/tentaicle/runtime.json <<'RUNTIME'
+${base64encode(jsonencode({ region = region, google = google, signing = signing, next_signing = next_signing, turn = turn, image = image, ecr_domain = ecr_domain }))}
+RUNTIME
+
+cat >/etc/Caddyfile.tentaicle <<'CADDY'
+${hostname} {
+	reverse_proxy 127.0.0.1:43816
+}
+CADDY
+install -m 0644 /etc/Caddyfile.tentaicle /etc/caddy/Caddyfile
+systemctl enable --now caddy
+systemctl reload caddy
+
+install -d -m 0755 /usr/local/libexec
+cat >/usr/local/libexec/tentaicle-mount <<'MOUNT'
+#!/usr/bin/env bash
+set -euo pipefail
+device=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${volume}
+for ((seconds=0; seconds<120; seconds++)); do
+  [[ -b "$device" ]] && break
+  sleep 1
+done
+[[ -b "$device" ]]
+install -d -m 0700 /var/lib/tentaicle
+if ! mountpoint -q /var/lib/tentaicle; then
+  kind=$(blkid -o value -s TYPE "$device" || true)
+  if [[ -z "$kind" && -z "$(wipefs -n --noheadings "$device")" ]]; then
+    mkfs.ext4 "$device"
+    kind=ext4
+  fi
+  [[ "$kind" == ext4 ]]
+  mount -o nodev,nosuid,noexec "$device" /var/lib/tentaicle
+fi
+install -d -m 0700 -o 10001 -g 10001 /var/lib/tentaicle/state
+MOUNT
+chmod 0755 /usr/local/libexec/tentaicle-mount
+
+cat >/usr/local/libexec/tentaicle-secrets <<'SECRETS'
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+runtime=/etc/tentaicle/runtime.json
+region=$(jq -er .region "$runtime")
+install -d -m 0700 -o 10001 -g 10001 /run/tentaicle
+stage=$(mktemp -d /run/tentaicle/.reload.XXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+
+fetch() {
+  local reference
+  reference=$(jq -r --arg key "$1" '.[$key]' "$runtime")
+  if [[ -n "$reference" ]]; then
+    /snap/bin/aws secretsmanager get-secret-value --region "$region" --secret-id "$reference" --output json |
+      jq -er '.SecretString' >"$stage/$2"
+  fi
+}
+fetch google google.json
+fetch signing signing.key
+fetch next_signing next.key
+fetch turn turn.secret
+install -m 0600 /etc/tentaicle/service.json "$stage/config.json"
+chown 10001:10001 "$stage/"*
+mv "$stage/"* /run/tentaicle/
+if [[ "$#" -gt 0 && "$1" == reload ]]; then
+  /usr/bin/docker kill --signal HUP tentaicle-registry >/dev/null
+fi
+SECRETS
+chmod 0755 /usr/local/libexec/tentaicle-secrets
+
+cat >/usr/local/libexec/tentaicle-container <<'CONTAINER'
+#!/usr/bin/env bash
+set -euo pipefail
+runtime=/etc/tentaicle/runtime.json
+region=$(jq -er .region "$runtime")
+image=$(jq -er .image "$runtime")
+domain=$(jq -er .ecr_domain "$runtime")
+export DOCKER_CONFIG
+DOCKER_CONFIG=$(mktemp -d /run/tentaicle-docker.XXXXXX)
+trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+/snap/bin/aws ecr get-login-password --region "$region" |
+  /usr/bin/docker login --username AWS --password-stdin "$domain" >/dev/null
+/usr/bin/docker pull "$image"
+rm -rf -- "$DOCKER_CONFIG"
+unset DOCKER_CONFIG
+trap - EXIT
+exec /usr/bin/docker run --rm --name tentaicle-registry --network host --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev \
+  --mount type=bind,src=/run/tentaicle,dst=/run/tentaicle,readonly \
+  --mount type=bind,src=/var/lib/tentaicle/state,dst=/state \
+  "$image" serve --listen 127.0.0.1:43816 --state-dir /state --config /run/tentaicle/config.json
+CONTAINER
+chmod 0755 /usr/local/libexec/tentaicle-container
+
+cat >/etc/systemd/system/tentaicle-registry.service <<'UNIT'
+[Unit]
+Description=Tentaicle registry
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/libexec/tentaicle-mount
+ExecStartPre=/usr/local/libexec/tentaicle-secrets
+ExecStart=/usr/local/libexec/tentaicle-container
+ExecReload=/usr/local/libexec/tentaicle-secrets reload
+ExecStop=-/usr/bin/docker stop -t 10 tentaicle-registry
+Restart=on-failure
+RestartSec=15s
+TimeoutStartSec=5min
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now tentaicle-registry.service

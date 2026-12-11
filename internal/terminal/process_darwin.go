@@ -4,6 +4,8 @@ package terminal
 
 import (
 	"context"
+	"golang.org/x/sys/unix"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -67,4 +69,17 @@ func loginShell(account *user.User) string {
 		return fields[1]
 	}
 	return "/bin/sh"
+}
+
+func sameUser(conn *net.UnixConn) bool {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return false
+	}
+	match := false
+	err = raw.Control(func(fd uintptr) {
+		cred, err := unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED)
+		match = err == nil && cred.Uid == uint32(os.Geteuid())
+	})
+	return err == nil && match
 }

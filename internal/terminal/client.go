@@ -29,6 +29,10 @@ func sizeOf(fd int) (Size, error) {
 // Client restores terminal settings after every return, including cancellation,
 // a failed start, malformed frames, and a lost network connection.
 func Client(ctx context.Context, wire Wire, input, output *os.File) error {
+	return ClientSession(ctx, wire, input, output, Start{})
+}
+
+func ClientSession(ctx context.Context, wire Wire, input, output *os.File, start Start) error {
 	inFD, outFD := int(input.Fd()), int(output.Fd())
 	if !term.IsTerminal(inFD) || !term.IsTerminal(outFD) {
 		return errors.New("terminal connections require interactive stdin and stdout")
@@ -41,22 +45,10 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 	if terminalType == "" {
 		terminalType = "xterm-256color"
 	}
-	start := Start{Size: size, Term: terminalType, Lang: os.Getenv("LANG")}
-	payload, err := json.Marshal(start)
+	start.Size, start.Term, start.Lang = size, terminalType, os.Getenv("LANG")
+	kind, payload, err := request(ctx, wire, start)
 	if err != nil {
 		return err
-	}
-	if err := send(ctx, wire, frameStart, payload); err != nil {
-		return err
-	}
-	readyCtx, cancelReady := context.WithTimeout(ctx, 10*time.Second)
-	kind, payload, err := receive(readyCtx, wire)
-	cancelReady()
-	if err != nil {
-		return err
-	}
-	if kind == frameError {
-		return fmt.Errorf("remote terminal: %s", payload)
 	}
 	if kind != frameReady || len(payload) != 0 {
 		return errors.New("expected terminal ready frame")
@@ -124,6 +116,15 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 			case <-ctx.Done():
 				return
 			}
+			if kind == frameOffsetOutput {
+				if resilient, ok := wire.(*reconnectWire); ok {
+					select {
+					case <-resilient.rendered:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
 			if err != nil {
 				return
 			}
@@ -169,6 +170,17 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 				}
 				flush(ctx, wire)
 				return nil
+			case frameOffsetOutput:
+				resilient, ok := wire.(*reconnectWire)
+				if !ok || len(frame.payload) < counterSize {
+					return errors.New("invalid terminal output offset")
+				}
+				if err := writeTerminal(ctx, outFD, frame.payload[counterSize:], keyboard.observe); err != nil {
+					return err
+				}
+				if err := resilient.outputRendered(ctx, binary.BigEndian.Uint64(frame.payload)); err != nil {
+					return err
+				}
 			case frameOutput:
 				if err := writeTerminal(ctx, outFD, frame.payload, keyboard.observe); err != nil {
 					return err
@@ -190,6 +202,7 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 				}
 				return nil
 			case frameError:
+				_ = acknowledgeRequest(ctx, wire)
 				return fmt.Errorf("remote terminal: %s", frame.payload)
 			default:
 				return errors.New("unexpected agent terminal frame")
@@ -198,11 +211,67 @@ func Client(ctx context.Context, wire Wire, input, output *os.File) error {
 	}
 }
 
+type requestError struct{ message string }
+
+func (e *requestError) Error() string { return "terminal: " + e.message }
+
+func request(ctx context.Context, wire Wire, start Start) (byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	payload, err := json.Marshal(start)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := send(ctx, wire, frameStart, payload); err != nil {
+		return 0, nil, err
+	}
+	kind, response, err := receive(ctx, wire)
+	if err == nil && kind == frameError {
+		_ = acknowledgeRequest(ctx, wire)
+		err = &requestError{message: string(response)}
+	}
+	return kind, response, err
+}
+
+func RequestSessions(ctx context.Context, wire Wire, start Start) ([]SessionInfo, error) {
+	kind, data, err := request(ctx, wire, start)
+	if err != nil {
+		return nil, err
+	}
+	var sessions []SessionInfo
+	switch {
+	case start.Action == "list" && kind == frameSessions:
+		if err := json.Unmarshal(data, &sessions); err != nil {
+			return nil, err
+		}
+	case (start.Action == "terminate" || start.Action == "stop") && kind == frameReady && len(data) == 0:
+	default:
+		return nil, errors.New("unexpected session response")
+	}
+	return sessions, acknowledgeRequest(ctx, wire)
+}
+
+func acknowledgeRequest(ctx context.Context, wire Wire) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := send(ctx, wire, frameDetached, nil); err != nil {
+		return err
+	}
+	flush(ctx, wire)
+	return nil
+}
+
 func forwardInput(ctx context.Context, wire Wire, fd int) error {
 	const keySequenceTimeout = 30 * time.Millisecond
 	buffer := make([]byte, 4096+maxInputSequence)
 	var keys terminalShortcuts
 	pending := 0
+	sendInput := func(data []byte) error {
+		if resilient, ok := wire.(*reconnectWire); ok && resilient.offline() {
+			return nil
+		}
+		return send(ctx, wire, frameInput, data)
+	}
 	for {
 		var timeout time.Duration
 		if pending != 0 {
@@ -210,7 +279,7 @@ func forwardInput(ctx context.Context, wire Wire, fd int) error {
 		}
 		err := poll(ctx, fd, unix.POLLIN, timeout)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			if err := send(ctx, wire, frameInput, keys.literal(nil, buffer[:pending])); err != nil {
+			if err := sendInput(keys.literal(nil, buffer[:pending])); err != nil {
 				return err
 			}
 			pending = 0
@@ -243,7 +312,7 @@ func forwardInput(ctx context.Context, wire Wire, fd int) error {
 				continue
 			}
 			if len(data) != 0 {
-				if err := send(ctx, wire, frameInput, data); err != nil {
+				if err := sendInput(data); err != nil {
 					return err
 				}
 				data = data[:0]
@@ -257,7 +326,7 @@ func forwardInput(ctx context.Context, wire Wire, fd int) error {
 		}
 		pending = copy(buffer, input)
 		if len(data) != 0 {
-			if err := send(ctx, wire, frameInput, data); err != nil {
+			if err := sendInput(data); err != nil {
 				return err
 			}
 		}

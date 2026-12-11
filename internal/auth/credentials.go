@@ -82,7 +82,7 @@ func (s *Service) Machines(ctx context.Context, user string) ([]registry.Credent
 	if !enabled(ctx, s.Store.db, user) {
 		return nil, ErrDenied
 	}
-	rows, err := s.Store.db.QueryContext(ctx, "SELECT id,name FROM agents WHERE user_id=? AND revoked=0 ORDER BY name", user)
+	rows, err := s.Store.db.QueryContext(ctx, "SELECT id,name,last_seen FROM agents WHERE user_id=? AND revoked=0 ORDER BY name", user)
 	if err != nil {
 		return nil, err
 	}
@@ -90,13 +90,17 @@ func (s *Service) Machines(ctx context.Context, user string) ([]registry.Credent
 	result := []registry.Credential{}
 	for rows.Next() {
 		c := registry.Credential{User: user, Role: "agent"}
-		if err := rows.Scan(&c.ID, &c.Machine); err != nil {
+		if err := rows.Scan(&c.ID, &c.Machine, &c.LastSeen); err != nil {
 			return nil, err
 		}
 		result = append(result, c)
 	}
 	return result, rows.Err()
 }
+func (s *Service) RecordAgentSeen(ctx context.Context, credential registry.Credential) {
+	_, _ = s.Store.db.ExecContext(ctx, "UPDATE agents SET last_seen=? WHERE id=? AND revoked=0", time.Now().Unix(), credential.ID)
+}
+
 func issueAccess(ctx context.Context, q queryer, c registry.Credential) (Tokens, error) {
 	if !activeIdentity(ctx, q, c) {
 		return Tokens{}, ErrDenied

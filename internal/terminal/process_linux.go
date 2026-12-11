@@ -3,6 +3,8 @@
 package terminal
 
 import (
+	"golang.org/x/sys/unix"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -62,4 +64,17 @@ func reparentedProcessAlive(pid int) bool {
 	end := strings.LastIndexByte(string(data), ')')
 	fields := strings.Fields(string(data)[end+1:])
 	return len(fields) > 0 && fields[0] != "Z"
+}
+
+func sameUser(conn *net.UnixConn) bool {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return false
+	}
+	match := false
+	err = raw.Control(func(fd uintptr) {
+		cred, err := unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+		match = err == nil && cred.Uid == uint32(os.Geteuid())
+	})
+	return err == nil && match
 }

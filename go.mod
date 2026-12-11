@@ -6,6 +6,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/creack/pty v1.1.24
+	github.com/godbus/dbus/v5 v5.2.2
 	github.com/pion/webrtc/v4 v4.2.29
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.50.0

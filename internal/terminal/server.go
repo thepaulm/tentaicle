@@ -25,6 +25,14 @@ func Serve(ctx context.Context, wire Wire, program Program) error {
 }
 
 func (host *Host) Attach(ctx context.Context, wire Wire) error {
+	return host.AttachDevice(ctx, wire, "")
+}
+
+func (host *Host) AttachDevice(ctx context.Context, wire Wire, device string) error {
+	return host.serve(ctx, wire, "remotely", device, nil)
+}
+
+func (host *Host) serve(ctx context.Context, wire Wire, location, device string, shutdown context.CancelFunc) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopHost := context.AfterFunc(host.ctx, cancel)
@@ -48,22 +56,42 @@ func (host *Host) Attach(ctx context.Context, wire Wire) error {
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return errors.New("invalid terminal start frame")
 	}
-	if err := validateStart(start); err != nil {
-		return err
+	if start == (Start{Action: "stop"}) && shutdown != nil {
+		if err := completeRequest(ctx, wire, frameReady, nil); err != nil {
+			return err
+		}
+		shutdown()
+		return nil
 	}
-	run, sub, replay, truncated, err := host.subscribe(start)
+	if err := validateRequest(start, device); err != nil {
+		return rejectTerminal(ctx, wire, err)
+	}
+	switch start.Action {
+	case "list":
+		data, err := json.Marshal(host.Sessions())
+		if err != nil {
+			return err
+		}
+		return completeRequest(ctx, wire, frameSessions, data)
+	case "terminate":
+		if err := host.terminate(ctx, start.Target); err != nil {
+			return rejectTerminal(ctx, wire, err)
+		}
+		return completeRequest(ctx, wire, frameReady, nil)
+	}
+	run, sub, replay, truncated, err := host.subscribe(ctx, start, location, device)
 	if err != nil {
-		send(ctx, wire, frameError, []byte("could not attach the configured program"))
-		flush(ctx, wire)
-		return err
+		return rejectTerminal(ctx, wire, err)
 	}
 	var workers sync.WaitGroup
+	keep := start.Key != ""
 	defer func() {
 		cancel()
-		sub.cancel()
+		sub.cancel(nil)
 		workers.Wait()
-		host.unsubscribe(run, sub)
+		host.unsubscribe(run, sub, keep)
 	}()
+	attachmentCtx := sub.ctx
 	if err := redraw(run.session, start.Size); err != nil {
 		select {
 		case <-run.session.Done():
@@ -71,7 +99,11 @@ func (host *Host) Attach(ctx context.Context, wire Wire) error {
 			return err
 		}
 	}
-	if err := send(ctx, wire, frameReady, nil); err != nil {
+	var ready []byte
+	if run.resume != nil {
+		ready = encodeCounter(run.resume.sequence)
+	}
+	if err := send(ctx, wire, frameReady, ready); err != nil {
 		return err
 	}
 	inputDone, outputDone := make(chan error, 1), make(chan error, 1)
@@ -80,44 +112,99 @@ func (host *Host) Attach(ctx context.Context, wire Wire) error {
 	workers.Add(2)
 	go func() {
 		defer workers.Done()
-		inputDone <- readAttachment(ctx, wire, run.session, start.Size, &exiting, ack)
+		inputDone <- readAttachment(attachmentCtx, wire, run.session, run.resume, start.Size, &exiting, ack)
 	}()
 	go func() {
 		defer workers.Done()
-		outputDone <- writeAttachment(ctx, wire, run, sub, replay, truncated, &exiting, ack)
+		outputDone <- writeAttachment(attachmentCtx, wire, run, sub, replay, truncated, start.Action == "resume", &exiting, ack)
 	}()
+	var result error
 	select {
-	case err := <-inputDone:
-		if errors.Is(err, errDisconnected) {
-			// Stop output before acknowledging detach. All preceding input
-			// frames have already been written to the PTY in receive order.
-			cancel()
-			sub.cancel()
-			workers.Wait()
-			ackCtx, ackCancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			defer ackCancel()
-			if err := send(ackCtx, wire, frameDetached, nil); err != nil {
-				return err
-			}
-			flush(ackCtx, wire)
-			kind, payload, err := receive(ackCtx, wire)
-			if err != nil {
-				return err
-			}
-			if kind != frameDetached || len(payload) != 0 {
-				return errors.New("expected detach receipt acknowledgment")
-			}
-			return nil
-		}
-		return err
-	case err := <-outputDone:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
+	case result = <-inputDone:
+	case result = <-outputDone:
+	case <-attachmentCtx.Done():
+		result = attachmentCtx.Err()
 	}
+	sub.cancel(nil)
+	workers.Wait()
+	if errors.Is(context.Cause(attachmentCtx), errTakenOver) {
+		keep = false
+		return rejectTerminal(ctx, wire, errTakenOver)
+	}
+	var exit *ExitError
+	if result == nil || errors.As(result, &exit) {
+		keep = false
+	}
+	if errors.Is(result, errDisconnected) {
+		keep = false
+		// All preceding input has been applied before confirming detach.
+		return completeRequest(ctx, wire, frameDetached, nil)
+	}
+	return result
 }
 
-func readAttachment(ctx context.Context, wire Wire, session *Session, size Size, exiting *atomic.Bool, ack chan<- struct{}) error {
+func validateRequest(start Start, device string) error {
+	if start.Key != "" && (device == "" || len(start.Key) != 26 || !sessionName.MatchString(start.Key)) ||
+		start.Key == "" && start.Offset != 0 {
+		return errors.New("invalid terminal recovery parameters")
+	}
+	if start.Action != "resume" && start.Offset != 0 {
+		return errors.New("unexpected terminal recovery offset")
+	}
+	switch start.Action {
+	case "":
+		if start.Target == "" && start.Name == "" && !start.Takeover {
+			return validateStart(start)
+		}
+	case "new":
+		if start.Target == "" && !start.Takeover && (start.Name == "" || sessionName.MatchString(start.Name)) {
+			return validateStart(start)
+		}
+	case "attach":
+		if start.Name == "" && sessionName.MatchString(start.Target) {
+			return validateStart(start)
+		}
+	case "resume":
+		if start.Key != "" && start.Target == "" && start.Name == "" && !start.Takeover {
+			return validateStart(start)
+		}
+	case "list":
+		if start.Key == "" && start.Target == "" && start.Name == "" && !start.Takeover {
+			return nil
+		}
+	case "terminate":
+		if start.Key == "" && start.Name == "" && !start.Takeover && sessionName.MatchString(start.Target) {
+			return nil
+		}
+	}
+	return errors.New("invalid session request")
+}
+
+func rejectTerminal(ctx context.Context, wire Wire, err error) error {
+	reply, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_ = completeRequest(reply, wire, frameError, []byte(err.Error()))
+	return err
+}
+
+func completeRequest(ctx context.Context, wire Wire, response byte, payload []byte) error {
+	reply, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := send(reply, wire, response, payload); err != nil {
+		return err
+	}
+	flush(reply, wire)
+	kind, receipt, err := receive(reply, wire)
+	if err != nil {
+		return err
+	}
+	if kind != frameDetached || len(receipt) != 0 {
+		return errors.New("expected terminal receipt")
+	}
+	return nil
+}
+
+func readAttachment(ctx context.Context, wire Wire, session *Session, resume *resumeState, size Size, exiting *atomic.Bool, ack chan<- struct{}) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -127,7 +214,30 @@ func readAttachment(ctx context.Context, wire Wire, session *Session, size Size,
 			return err
 		}
 		switch kind {
+		case frameSequencedInput:
+			if resume == nil || len(payload) <= counterSize {
+				return errors.New("invalid sequenced input")
+			}
+			sequence := binary.BigEndian.Uint64(payload)
+			if sequence == resume.sequence+1 && !exiting.Load() {
+				data := payload[counterSize:]
+				if resume.applied > len(data) {
+					return errors.New("invalid resumed input size")
+				}
+				n, err := writePTYProgress(ctx, session, data[resume.applied:])
+				resume.applied += n
+				if err != nil && !errors.Is(err, syscall.EIO) {
+					return err
+				}
+				resume.sequence, resume.applied = sequence, 0
+			} else if sequence > resume.sequence && !exiting.Load() {
+				return errors.New("unexpected input sequence")
+			}
+			err = send(ctx, wire, frameInputAck, encodeCounter(resume.sequence))
 		case frameInput:
+			if resume != nil {
+				return errors.New("expected sequenced terminal input")
+			}
 			if exiting.Load() {
 				continue
 			}
@@ -177,10 +287,14 @@ func readAttachment(ctx context.Context, wire Wire, session *Session, size Size,
 	}
 }
 
-func writeAttachment(ctx context.Context, wire Wire, run *runningProgram, sub *subscriber, replay []byte, truncated bool, exiting *atomic.Bool, ack <-chan struct{}) error {
+func writeAttachment(ctx context.Context, wire Wire, run *runningProgram, sub *subscriber, replay []byte, truncated, resuming bool, exiting *atomic.Bool, ack <-chan struct{}) error {
 	if replay != nil {
-		// Replayed cursor coordinates are relative to a clean screen.
-		if err := send(ctx, wire, frameOutput, []byte("\x1b[0m\x1b[H\x1b[2J")); err != nil {
+		reset := "\x1b[0m\x1b[H\x1b[2J"
+		if resuming && !truncated {
+			// Abort any partial live escape that preceded the interrupted stream.
+			reset = "\x18"
+		}
+		if err := send(ctx, wire, frameOutput, []byte(reset)); err != nil {
 			return err
 		}
 	}
@@ -190,8 +304,10 @@ func writeAttachment(ctx context.Context, wire Wire, run *runningProgram, sub *s
 		}
 	}
 	for len(replay) > 0 {
-		n := min(len(replay), maxPayload)
-		if err := send(ctx, wire, frameOutput, replay[:n]); err != nil {
+		n := replayChunkSize(replay)
+		remaining := uint64(len(replay) - n)
+		position := sub.position - min(sub.position, remaining)
+		if err := sendOutput(ctx, wire, run.resume != nil, outputChunk{data: replay[:n], position: position}); err != nil {
 			return err
 		}
 		replay = replay[n:]
@@ -199,7 +315,7 @@ func writeAttachment(ctx context.Context, wire Wire, run *runningProgram, sub *s
 	for {
 		select {
 		case chunk := <-sub.output:
-			if err := send(ctx, wire, frameOutput, chunk); err != nil {
+			if err := sendOutput(ctx, wire, run.resume != nil, chunk); err != nil {
 				return err
 			}
 		case <-run.done:
@@ -207,7 +323,7 @@ func writeAttachment(ctx context.Context, wire Wire, run *runningProgram, sub *s
 			for {
 				select {
 				case chunk := <-sub.output:
-					if err := send(ctx, wire, frameOutput, chunk); err != nil {
+					if err := sendOutput(ctx, wire, run.resume != nil, chunk); err != nil {
 						return err
 					}
 				default:
@@ -238,6 +354,40 @@ finished:
 	return nil
 }
 
+func replayChunkSize(data []byte) int {
+	limit := maxPayload - counterSize
+	if len(data) <= limit {
+		return len(data)
+	}
+	n := limit
+	for data[n] >= 0x80 && data[n] <= 0xbf {
+		n--
+	}
+	// The replay filter retains only complete display CSIs of up to 66 bytes.
+	// Keep each one within the same frame so the client can resume at its boundary.
+	if i := bytes.LastIndexByte(data[n-66:n], 0x1b); i >= 0 {
+		start := n - 66 + i
+		end := start + 2
+		for end < n && (data[end] < 0x40 || data[end] > 0x7e) {
+			end++
+		}
+		if end >= n {
+			return start
+		}
+	}
+	return n
+}
+
+func sendOutput(ctx context.Context, wire Wire, sequenced bool, chunk outputChunk) error {
+	if sequenced {
+		return send(ctx, wire, frameOffsetOutput, append(encodeCounter(chunk.position), chunk.data...))
+	}
+	if len(chunk.data) == 0 {
+		return nil
+	}
+	return send(ctx, wire, frameOutput, chunk.data)
+}
+
 func redraw(session *Session, size Size) error {
 	bumped := size
 	if bumped.Rows == 65535 {
@@ -252,26 +402,33 @@ func redraw(session *Session, size Size) error {
 }
 
 func writePTY(ctx context.Context, session *Session, data []byte) error {
+	_, err := writePTYProgress(ctx, session, data)
+	return err
+}
+
+func writePTYProgress(ctx context.Context, session *Session, data []byte) (int, error) {
+	written := 0
 	for len(data) > 0 {
 		if err := ctx.Err(); err != nil {
-			return err
+			return written, err
 		}
 		if err := session.PTY.SetWriteDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
-			return err
+			return written, err
 		}
 		n, err := session.PTY.Write(data)
+		written += n
 		data = data[n:]
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			continue
 		}
 		if err != nil {
-			return err
+			return written, err
 		}
 		if n == 0 {
-			return io.ErrShortWrite
+			return written, io.ErrShortWrite
 		}
 	}
-	return nil
+	return written, nil
 }
 
 func flush(ctx context.Context, wire Wire) {

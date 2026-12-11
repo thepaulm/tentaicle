@@ -77,10 +77,18 @@ func OpenStore(path string) (*Store, error) {
 			}
 			fallthrough
 		case 2:
-			_, err := tx.Exec(`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0 CHECK(is_admin IN (0,1));
-				UPDATE schema_version SET version=3;`)
-			return err
+			if _, err := tx.Exec(`ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0 CHECK(is_admin IN (0,1));`); err != nil {
+				return err
+			}
+			fallthrough
 		case 3:
+			_, err := tx.Exec(`ALTER TABLE agents ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE connections ADD COLUMN signing_key TEXT NOT NULL DEFAULT '';
+    CREATE TABLE access_events(time INTEGER NOT NULL, event TEXT NOT NULL, user_id TEXT NOT NULL, device_id TEXT NOT NULL, agent_id TEXT NOT NULL);
+    CREATE INDEX access_event_time ON access_events(time);
+    UPDATE schema_version SET version=4;`)
+			return err
+		case 4:
 			return nil
 		default:
 			return errors.New("unsupported registry schema version")

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -109,6 +110,12 @@ func authenticatedCommand(args []string) error {
 			return errors.New("unknown users command")
 		}
 	}
+	if command == "backup" {
+		if flags.NArg() != 0 {
+			return errors.New("backup only requires --state-dir")
+		}
+		return store.DailyBackup(ctx, filepath.Join(*dir, "backups"), time.Now())
+	}
 	if flags.NArg() != 0 || *configFile == "" {
 		return errors.New("serve requires --config and --state-dir")
 	}
@@ -127,25 +134,46 @@ func authenticatedCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	coordinator, err := registry.NewAuthenticated(ctx, cfg.ICEServers, service)
+	ice, err := cfg.ICEConfig()
+	if err != nil {
+		return err
+	}
+	coordinator, err := registry.NewAuthenticatedWithICE(ctx, ice, service)
 	if err != nil {
 		return err
 	}
 	go func() {
+		statsTicker := time.NewTicker(time.Minute)
+		defer statsTicker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-statsTicker.C:
+				stats := coordinator.Stats()
+				slog.Info("registry counters", "online_agents", stats.OnlineAgents, "connection_attempts", stats.Attempts,
+					"relay_selections", stats.Relayed, "disconnects", stats.Ended, "authorization_failures", stats.Denied)
 			case <-reload:
 				updated, err := readAuthConfig(*configFile)
 				if err == nil {
-					err = coordinator.SetICEServers(updated.ICEServers)
+					keys, keyErr := auth.LoadSigningKeys(updated)
+					ice, iceErr := updated.ICEConfig()
+					switch {
+					case keyErr != nil:
+						err = keyErr
+					case iceErr != nil:
+						err = iceErr
+					default:
+						if err = coordinator.SetICE(ice); err == nil {
+							service.SetSigningKeys(keys)
+						}
+					}
 				}
 				if err != nil {
-					log.Printf("ICE configuration reload failed: %v", err)
+					log.Printf("registry configuration reload failed: %v", err)
 					continue
 				}
-				log.Print("Reloaded ICE configuration")
+				log.Print("Reloaded ICE configuration and signing keys")
 			}
 		}
 	}()
@@ -153,8 +181,38 @@ func authenticatedCommand(args []string) error {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/auth/", service)
 	mux.Handle("/", coordinator)
-	server := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024, ErrorLog: log.New(io.Discard, "", 0)}
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		ready, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if store.Ready(ready) != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	maintenanceDone := make(chan struct{})
+	defer func() { cancel(); <-maintenanceDone }()
 	go func() {
+		defer close(maintenanceDone)
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for ctx.Err() == nil {
+			backupCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			err := store.DailyBackup(backupCtx, filepath.Join(*dir, "backups"), time.Now())
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Printf("daily SQLite backup failed: %v", err)
+			}
+			select {
+			case <-ctx.Done():
+			case <-ticker.C:
+			}
+		}
+	}()
+	server := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 * 1024, ErrorLog: log.New(io.Discard, "", 0)}
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
@@ -162,6 +220,8 @@ func authenticatedCommand(args []string) error {
 	}()
 	log.Printf("Google-authenticated registry listening on loopback %s", *listen)
 	err = server.ListenAndServe()
+	cancel()
+	<-shutdownDone
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

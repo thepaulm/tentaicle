@@ -12,6 +12,7 @@ type history struct {
 	csi           [64]byte
 	csiLength     int
 	initialAlt    string
+	position      uint64
 }
 
 const historyLimit = 1024 * 1024
@@ -88,6 +89,7 @@ func (h *history) retain(data []byte) {
 		}
 		h.data[(h.start+h.length)%len(h.data)] = value
 		h.length++
+		h.position++
 	}
 }
 
@@ -135,6 +137,26 @@ func (h *history) snapshot() ([]byte, bool) {
 		result = append([]byte("\x1b[?"+h.initialAlt+"h"), result...)
 	}
 	return result, h.truncated
+}
+
+// since returns the retained display stream after a previously emitted offset.
+func (h *history) since(offset uint64) ([]byte, bool) {
+	if offset < h.position-uint64(h.length) {
+		return h.snapshot()
+	}
+	count := int(h.position - offset)
+	data := make([]byte, count)
+	if count != 0 {
+		start := (h.start + h.length - count) % len(h.data)
+		n := copy(data, h.data[start:])
+		copy(data[n:], h.data[:count-n])
+	}
+	// A live frame can end midway through a UTF-8 character. After
+	// aborting the old terminal control state, skip any orphaned continuation.
+	for len(data) > 0 && data[0] >= 0x80 && data[0] <= 0xbf {
+		data = data[1:]
+	}
+	return data, false
 }
 
 const (

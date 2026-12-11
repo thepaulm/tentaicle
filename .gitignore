@@ -19,3 +19,10 @@ client_secret*.json
 *.sqlite-*
 *.db
 *.db-*
+
+# Local Terraform inputs and provider state.
+/deploy/aws/.terraform/
+/deploy/aws/*.tfvars
+/deploy/aws/*.tfvars.json
+/deploy/aws/*.tfstate
+/deploy/aws/*.tfstate.*
