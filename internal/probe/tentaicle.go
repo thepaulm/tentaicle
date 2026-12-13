@@ -59,13 +59,16 @@ func Tentaicle(args []string) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	logger := log.New(os.Stderr, "", log.Ltime|log.Lmicroseconds)
-	err := tentaicleCommand(ctx, args, logger)
-	if err == nil || errors.Is(err, context.Canceled) {
+	return tentaicleExitCode(args[0], tentaicleCommand(ctx, args, logger), logger)
+}
+
+func tentaicleExitCode(command string, err error, logger *log.Logger) int {
+	if err == nil || command != "exec" && errors.Is(err, context.Canceled) {
 		return 0
 	}
 	var exit *terminal.ExitError
 	if errors.As(err, &exit) {
-		if args[0] == "exec" {
+		if command == "exec" {
 			return exit.Code
 		}
 		logger.Printf("remote program exited with status %d", exit.Code)

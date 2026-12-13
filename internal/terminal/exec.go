@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -210,7 +211,16 @@ func stopExecGroup(pid int, pipes ...io.Closer) error {
 
 // RunExec sends stdin to a remote command and copies its stdout and stderr
 // until it exits, returning its exit status.
-func RunExec(ctx context.Context, wire Wire, start Start, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+func RunExec(ctx context.Context, wire Wire, start Start, stdin io.Reader, stdout, stderr io.Writer) (code int, err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer func() {
+		// Keep the cause when cancellation wakes the output reader or races
+		// with a successful remote exit.
+		if cause := context.Cause(ctx); cause != nil && (err == nil || errors.Is(err, ctx.Err())) {
+			code, err = 0, cause
+		}
+		cancel(nil)
+	}()
 	start.Action = "exec"
 	kind, payload, err := request(ctx, wire, start)
 	if err != nil {
@@ -219,17 +229,24 @@ func RunExec(ctx context.Context, wire Wire, start Start, stdin io.Reader, stdou
 	if kind != frameReady || len(payload) != 0 {
 		return 0, errors.New("expected exec ready frame")
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	go func() {
 		buffer := make([]byte, maxPayload)
 		for {
-			n, err := stdin.Read(buffer)
-			if n > 0 && send(ctx, wire, frameInput, buffer[:n]) != nil {
+			n, readErr := stdin.Read(buffer)
+			if readErr != nil && !errors.Is(readErr, io.EOF) {
+				cancel(fmt.Errorf("read exec stdin: %w", readErr))
 				return
 			}
-			if err != nil {
-				send(ctx, wire, frameInputClose, nil)
+			if n > 0 {
+				if err := send(ctx, wire, frameInput, buffer[:n]); err != nil {
+					cancel(fmt.Errorf("send exec stdin: %w", err))
+					return
+				}
+			}
+			if readErr != nil {
+				if err := send(ctx, wire, frameInputClose, nil); err != nil {
+					cancel(fmt.Errorf("close exec stdin: %w", err))
+				}
 				return
 			}
 		}

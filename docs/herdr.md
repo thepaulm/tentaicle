@@ -121,9 +121,6 @@ example, herdr-core can manage a Tentaicle-only machine with no ssh access:
 hc machine add --via 'tentaicle exec work' --name work
 ```
 
-### Known exec limitations
-
-- A dropped connection that cancels the client can return exit status `0`
-  before Tentaicle receives the remote command's exit status.
-- A local stdin read error is treated as EOF. The remote command can receive
-  partial input and still return exit status `0`.
+A dropped connection before the remote exit status arrives or a local stdin
+read failure makes `tentaicle exec` exit with an error. A command may already
+have processed some input when that happens.
