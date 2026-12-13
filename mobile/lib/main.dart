@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:xterm3/xterm.dart';
 
+import 'console_composer.dart';
 import 'console_connection.dart';
 import 'registry.dart';
 
@@ -728,6 +729,17 @@ class _ConsoleScreenState extends State<ConsoleScreen> {
     }
   }
 
+  Future<void> _compose() {
+    final view = _view.currentState;
+    view?.commitComposing();
+    view?.closeKeyboard();
+    return composeAndSendConsoleText(
+      context,
+      _terminal,
+      canSend: () => mounted && _ready && !_leaving,
+    );
+  }
+
   Future<void> _leave({bool takeover = false}) async {
     if (_leaving) return;
     setState(() => _leaving = true);
@@ -809,6 +821,11 @@ class _ConsoleScreenState extends State<ConsoleScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: Row(
                     children: [
+                      TextButton.icon(
+                        onPressed: _compose,
+                        icon: const Icon(Icons.spellcheck, size: 18),
+                        label: const Text('Compose'),
+                      ),
                       TextButton(
                         onPressed: () => _connection.input('\x03'),
                         child: const Text('Ctrl+C'),

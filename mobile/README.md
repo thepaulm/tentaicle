@@ -27,7 +27,9 @@ development team in the Runner target in Xcode.
    session is already attached. Confirming disconnects the other client and
    keeps the session running. **New session** starts a shell on the selected
    machine.
-3. Tap the console or keyboard icon to type. The toolbar includes Ctrl+C,
+3. Tap the console or keyboard icon to type directly. For autocorrect, tap
+   **Compose**, write your text, then tap **Send** to insert it and press
+   Enter in one action. The toolbar also includes Ctrl+C,
    Escape, Tab, and arrow keys.
 4. Tap **×** in the console to detach and return to sessions. The remote shell
    keeps running. Tap **×** in sessions to return to machines. **Log out**
