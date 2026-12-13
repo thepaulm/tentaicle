@@ -27,6 +27,8 @@ const (
 	frameSequencedInput
 	frameInputAck
 	frameOffsetOutput
+	frameExecStderr
+	frameInputClose
 )
 
 const maxFrameSize = 16 * 1024

@@ -21,6 +21,8 @@ const defaultPath = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/
 type Program struct {
 	Path string
 	Args []string
+	// AllowExec lets authorized clients run arbitrary commands (tentaicle exec).
+	AllowExec bool
 }
 type Start struct {
 	Size     Size   `json:"size"`
@@ -32,6 +34,7 @@ type Start struct {
 	Takeover bool   `json:"takeover,omitempty"`
 	Key      string `json:"resume_key,omitempty"`
 	Offset   uint64 `json:"offset,omitempty"`
+	Command  string `json:"command,omitempty"`
 	id       string
 }
 

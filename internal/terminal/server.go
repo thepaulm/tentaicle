@@ -63,6 +63,12 @@ func (host *Host) serve(ctx context.Context, wire Wire, location, device string,
 		shutdown()
 		return nil
 	}
+	if start.Action == "exec" {
+		if err := validateExec(start); err != nil {
+			return rejectTerminal(ctx, wire, err)
+		}
+		return host.serveExec(ctx, wire, start)
+	}
 	if err := validateRequest(start, device); err != nil {
 		return rejectTerminal(ctx, wire, err)
 	}

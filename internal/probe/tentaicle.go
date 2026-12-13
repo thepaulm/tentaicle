@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -31,6 +32,7 @@ const tentaicleUsage = `usage: tentaicle login [flags]
        tentaicle connect [flags] [machine]
        tentaicle sessions [--json | --agent-type] <machine>
        tentaicle attach [--takeover] <machine> <session>
+       tentaicle exec <machine> [--] <command...>
        tentaicle terminate <machine> <session>
        tentaicle devices [flags]
        tentaicle device revoke [flags] <device-id>
@@ -38,7 +40,7 @@ const tentaicleUsage = `usage: tentaicle login [flags]
        tentaicle users add [flags] <google-email>
 
 shared flags: --registry <https-origin> --state-dir <private-directory>
-agent run flags: --name <machine> [--program <executable> | --agent <bash-command>] [--replace]
+agent run flags: --name <machine> [--program <executable> | --agent <bash-command>] [--replace] [--allow-exec]
 Google agent identities are saved separately by machine name.
 Google agent enrollment uses your saved login, or accepts --registry and --approver-email.
 test mode only: --token-file <file> --registry-ca <file>
@@ -63,6 +65,9 @@ func Tentaicle(args []string) int {
 	}
 	var exit *terminal.ExitError
 	if errors.As(err, &exit) {
+		if args[0] == "exec" {
+			return exit.Code
+		}
 		logger.Printf("remote program exited with status %d", exit.Code)
 		return exit.Code
 	}
@@ -80,7 +85,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		args = args[1:]
 	}
 	switch command {
-	case "login", "logout", "agent run", "agent start", "agent stop", "agent status", "agent enroll", "machines", "connect", "devices", "device revoke", "machine revoke", "users add", "sessions", "attach", "terminate", "local new", "local sessions", "local attach", "doctor":
+	case "login", "logout", "agent run", "agent start", "agent stop", "agent status", "agent enroll", "machines", "connect", "devices", "device revoke", "machine revoke", "users add", "sessions", "attach", "terminate", "exec", "local new", "local sessions", "local attach", "doctor":
 	default:
 		return errors.New("unknown tentaicle command")
 	}
@@ -113,6 +118,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	takeover := flags.Bool("takeover", false, "take over an attached session")
 	newSession := flags.Bool("new", false, "create a new session when connecting")
 	inhibit := flags.Bool("inhibit-sleep", false, "inhibit idle sleep while the agent runs")
+	allowExec := flags.Bool("allow-exec", false, "let authorized clients run commands with tentaicle exec")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -146,6 +152,9 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	}
 	if *takeover && command != "attach" && command != "local attach" {
 		return errors.New("--takeover requires attach")
+	}
+	if *allowExec && !runAgent {
+		return errors.New("--allow-exec requires agent start or run")
 	}
 	if *newSession && command != "connect" {
 		return errors.New("--new requires connect")
@@ -204,6 +213,12 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		if flags.NArg() > 1 || flags.NArg() == 0 && !interactive() {
 			return errors.New("connect requires a machine outside an interactive terminal")
 		}
+	case "exec":
+		if flags.NArg() < 2 || flags.NArg() == 2 && flags.Arg(1) == "--" {
+			return errors.New("exec requires a machine and a command")
+		}
+		// Keep stdout clean for the remote command's bytes.
+		logger = log.New(io.Discard, "", 0)
 	case "attach", "terminate":
 		if flags.NArg() != 2 {
 			return errors.New("command requires a machine and session")
@@ -226,6 +241,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			}
 			selectedProgram = terminal.Program{Path: "/bin/bash", Args: []string{"-ic", agentCommand}}
 		}
+		selectedProgram.AllowExec = *allowExec
 		if err := selectedProgram.Validate(); err != nil {
 			return err
 		}
@@ -431,6 +447,14 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	case "attach":
 		options.machine = flags.Arg(0)
 		options.request = terminal.Start{Action: "attach", Target: flags.Arg(1), Takeover: *takeover}
+	case "exec":
+		options.machine = flags.Arg(0)
+		words := flags.Args()[1:]
+		if words[0] == "--" {
+			words = words[1:]
+		}
+		// Joined with spaces and run by the remote shell, as ssh does.
+		options.request = terminal.Start{Action: "exec", Command: strings.Join(words, " "), Lang: os.Getenv("LANG")}
 	case "terminate":
 		options.machine = flags.Arg(0)
 		options.request = terminal.Start{Action: "terminate", Target: flags.Arg(1)}

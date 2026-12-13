@@ -144,6 +144,9 @@ func startAgent(ctx context.Context, dir, origin, name, ca string, relay, inhibi
 		args = append(args, "--registry-ca", ca)
 	}
 	args = append(args, "--relay-only="+strconv.FormatBool(relay), "--inhibit-sleep="+strconv.FormatBool(inhibit))
+	if program.AllowExec {
+		args = append(args, "--allow-exec")
+	}
 	if program.Path != "" {
 		args = append(args, "--program", program.Path, "--")
 		args = append(args, program.Args...)

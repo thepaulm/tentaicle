@@ -100,3 +100,23 @@ Keep the remote agent running to preserve its sessions.
 For scripts or shortcuts that always open the same remote, pass
 `--env TENTAICLE_MACHINE=office-pc` to skip the picker. This override is optional
 and takes the remote's enrolled Tentaicle name.
+
+## Run commands without a terminal
+
+`tentaicle exec <machine> <command...>` runs one command on the remote with
+plain pipes instead of a PTY, like `ssh host command`. Stdin, stdout, and
+stderr pass through byte for byte, and the command's exit status becomes
+Tentaicle's. The remote agent must opt in, because exec bypasses a
+restricted `--program` or `--agent`:
+
+```sh
+tentaicle agent start --name work --allow-exec
+tentaicle exec work 'uname -a'
+```
+
+Exec makes Tentaicle usable as a transport for tools that expect ssh. For
+example, herdr-core can manage a Tentaicle-only machine with no ssh access:
+
+```sh
+hc machine add --via 'tentaicle exec work' --name work
+```

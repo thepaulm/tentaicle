@@ -426,6 +426,13 @@ func runPeer(ctx context.Context, ws *websocket.Conn, ready, offer registry.Mess
 			if options.terminalHandler != nil {
 				return options.terminalHandler(connection, authorization.Concurrent)
 			}
+			if options.request.Action == "exec" {
+				code, err := terminal.RunExec(sessionCtx, wire, options.request, os.Stdin, os.Stdout, os.Stderr)
+				if err == nil && code != 0 {
+					err = &terminal.ExitError{Code: code}
+				}
+				return err
+			}
 			if options.request.Action == "list" || options.request.Action == "terminate" {
 				sessions, reqErr := terminal.RequestSessions(sessionCtx, wire, options.request)
 				if reqErr != nil {
