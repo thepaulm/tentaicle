@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"os/user"
 	"sync"
@@ -55,25 +56,30 @@ func (host *Host) serveExec(ctx context.Context, wire Wire, start Start) error {
 	}
 	// Own process group so a dropped connection stops the command and its children.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
-	cmd.WaitDelay = 2 * time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return rejectTerminal(ctx, wire, err)
 	}
+	defer stdin.Close()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return rejectTerminal(ctx, wire, err)
 	}
+	defer stdout.Close()
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return rejectTerminal(ctx, wire, err)
 	}
+	defer stderr.Close()
+	cmd.Cancel = func() error {
+		return stopExecGroup(cmd.Process.Pid, stdin, stdout, stderr)
+	}
 	if err := cmd.Start(); err != nil {
 		return rejectTerminal(ctx, wire, err)
 	}
-	defer func() { cancel(); cmd.Wait() }()
 	if err := send(ctx, wire, frameReady, nil); err != nil {
+		cancel()
+		_ = cmd.Wait()
 		return err
 	}
 
@@ -163,6 +169,42 @@ func (host *Host) serveExec(ctx context.Context, wire Wire, start Start) error {
 		return err
 	case <-ackCtx.Done():
 		return errors.New("exec exit acknowledgment not received")
+	}
+}
+
+func stopExecGroup(pid int, pipes ...io.Closer) error {
+	err := syscall.Kill(-pid, syscall.SIGTERM)
+	// Break blocked reads and writes even if a descendant still holds a pipe
+	// open. Cmd.Wait joins this cancellation callback before returning.
+	for _, pipe := range pipes {
+		_ = pipe.Close()
+	}
+	if errors.Is(err, syscall.ESRCH) {
+		return os.ErrProcessDone
+	}
+	if err != nil {
+		return err
+	}
+
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
+				return nil
+			}
+		case <-deadline.C:
+			// Cmd.WaitDelay would kill only the shell. Escalate against the
+			// whole group, including children that ignore SIGTERM.
+			err := syscall.Kill(-pid, syscall.SIGKILL)
+			if errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+			return err
+		}
 	}
 }
 

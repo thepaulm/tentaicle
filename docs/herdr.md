@@ -105,9 +105,9 @@ and takes the remote's enrolled Tentaicle name.
 
 `tentaicle exec <machine> <command...>` runs one command on the remote with
 plain pipes instead of a PTY, like `ssh host command`. Stdin, stdout, and
-stderr pass through byte for byte, and the command's exit status becomes
-Tentaicle's. The remote agent must opt in, because exec bypasses a
-restricted `--program` or `--agent`:
+stderr use byte streams. When the remote command's exit status arrives,
+Tentaicle returns it. The remote agent must opt in, because exec bypasses a
+restricted `--program` or `--agent`.
 
 ```sh
 tentaicle agent start --name work --allow-exec
@@ -120,3 +120,10 @@ example, herdr-core can manage a Tentaicle-only machine with no ssh access:
 ```sh
 hc machine add --via 'tentaicle exec work' --name work
 ```
+
+### Known exec limitations
+
+- A dropped connection that cancels the client can return exit status `0`
+  before Tentaicle receives the remote command's exit status.
+- A local stdin read error is treated as EOF. The remote command can receive
+  partial input and still return exit status `0`.
