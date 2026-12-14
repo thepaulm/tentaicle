@@ -79,8 +79,8 @@ credentials automatically.
 
    To open directly into Codex or Claude, use `--agent codex` or
    `--agent claude` in place of the `--program` option and its arguments.
-   The shorthand uses interactive Bash, so aliases in the remote account's
-   `~/.bashrc` work.
+   The shorthand loads the remote account's Bash login profile. Aliases in
+   `~/.bashrc` work when the profile sources that file.
 
 3. Back on your local computer, list your remotes and connect.
 

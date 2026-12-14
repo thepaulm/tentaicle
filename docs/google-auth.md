@@ -224,8 +224,9 @@ unset TENTAICLE_TOKEN_FILE TENTAICLE_REGISTRY_CA
 ```
 
 To start Codex directly when a client connects, use
-`./tentaicle agent run --name office-pc --agent codex`. This also works with
-[aliases defined in `~/.bashrc`](terminal-test.md#launch-an-alias-directly).
+`./tentaicle agent run --name office-pc --agent codex`. Bash loads the remote
+account's login profile, including any aliases it defines or sources. See
+[Launch an agent command directly](terminal-test.md#launch-an-agent-command-directly).
 
 On first enrollment, the agent uses the saved login for the registry and asks
 that registry which Google account is signed in. The coordinator checks that

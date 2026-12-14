@@ -103,7 +103,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	program := flags.String("program", "", "program to run on this agent, e.g. /bin/bash")
 	var agentCommand string
 	if command == "agent run" || command == "agent start" {
-		flags.Func("agent", "command to run with /bin/bash -ic, e.g. codex", func(value string) error {
+		flags.Func("agent", "command to run with /bin/bash -lic, e.g. codex", func(value string) error {
 			if strings.TrimSpace(value) == "" {
 				return errors.New("a Bash command is required")
 			}
@@ -242,7 +242,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			if *program != "" || flags.NArg() != 0 {
 				return errors.New("--agent cannot be combined with --program or trailing program arguments")
 			}
-			selectedProgram = terminal.Program{Path: "/bin/bash", Args: []string{"-ic", agentCommand}}
+			selectedProgram = terminal.Program{Path: "/bin/bash", Args: []string{"-lic", agentCommand}}
 		}
 		selectedProgram.AllowExec = *allowExec
 		if err := selectedProgram.Validate(); err != nil {

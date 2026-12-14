@@ -47,19 +47,22 @@ Programs start in the account's home directory with a minimal environment: accou
 
 Reattachment keeps the program's existing working directory, environment, and jobs. `TERM` and locale remain those of the first client; attaching from a different terminal type may render imperfectly. If the program exits, the agent waits and starts a fresh instance of the configured program when the next client attaches.
 
-### Launch an alias directly
+### Launch an agent command directly
 
-Use `--agent` to launch a Bash alias when a client connects.
+Use `--agent` to run a Bash command or alias when a client connects.
 
 ```sh
 ./tentaicle agent run --name remote-a --agent codex
 ./tentaicle agent run --name remote-b --agent claude
 ```
 
-`--agent codex` is shorthand for `--program /bin/bash -- -ic 'codex'`.
-Interactive Bash loads `~/.bashrc` and interprets the flag value as a shell
-command. To pass arguments to the tool, quote the whole command as one value
-to `--agent`. Use either `--agent` or `--program` with its arguments after `--`.
+`--agent codex` is shorthand for `--program /bin/bash -- -lic 'codex'`.
+Interactive login Bash loads `/etc/profile` and the first readable file among
+`~/.bash_profile`, `~/.bash_login`, and `~/.profile`. To use aliases from
+`~/.bashrc`, source it from your login profile or use
+`--program /bin/bash -- -ic 'codex'`. To pass arguments to the tool, quote the
+whole command as one value to `--agent`. Use either `--agent` or `--program`
+with its arguments after `--`.
 For aliases in `~/.zshrc`, use `--program /bin/zsh -- -ic 'codex'`.
 
 ## Local host: discover and attach
