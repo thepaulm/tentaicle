@@ -8,6 +8,7 @@ import 'package:xterm3/xterm.dart';
 
 import 'console_composer.dart';
 import 'console_connection.dart';
+import 'console_terminal.dart';
 import 'registry.dart';
 
 void main() => runApp(TentaicleApp(registry: Registry()));
@@ -804,13 +805,11 @@ class _ConsoleScreenState extends State<ConsoleScreen> {
                 ),
               ),
             Expanded(
-              child: TerminalView(
+              child: ConsoleTerminal(
                 _terminal,
-                key: _view,
+                viewKey: _view,
                 focusNode: _focus,
                 readOnly: !_ready || _leaving,
-                deleteDetection: true,
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
               ),
             ),
             if (_ready && !_leaving)

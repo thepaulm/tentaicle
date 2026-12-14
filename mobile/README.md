@@ -31,7 +31,10 @@ development team in the Runner target in Xcode.
    **Compose**, write your text, then tap **Send** to insert it and press
    Enter in one action. The toolbar also includes Ctrl+C,
    Escape, Tab, and arrow keys.
-4. Tap **×** in the console to detach and return to sessions. The remote shell
+4. Swipe down over the output to see earlier messages, or swipe up to return
+   to newer ones. Full-screen apps that do not request mouse scrolling receive
+   one Page Up or Page Down per swipe. Use the toolbar arrows for prompt history.
+5. Tap **×** in the console to detach and return to sessions. The remote shell
    keeps running. Tap **×** in sessions to return to machines. **Log out**
    revokes the mobile device credential and removes it from the local store.
 

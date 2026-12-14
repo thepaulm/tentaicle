@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tentaicle_mobile/console_composer.dart';
+import 'package:tentaicle_mobile/console_terminal.dart';
 import 'package:xterm3/xterm.dart';
 
 void main() {
@@ -68,9 +69,7 @@ void main() {
       final view = GlobalKey<TerminalViewState>();
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(
-            body: TerminalView(terminal, key: view, deleteDetection: true),
-          ),
+          home: Scaffold(body: ConsoleTerminal(terminal, viewKey: view)),
         ),
       );
       await tester.pump();
