@@ -228,17 +228,11 @@ To start Codex directly when a client connects, use
 account's login profile, including any aliases it defines or sources. See
 [Launch an agent command directly](terminal-test.md#launch-an-agent-command-directly).
 
-On first enrollment, the agent uses the saved login for the registry and asks
-that registry which Google account is signed in. The coordinator checks that
-account during browser approval. If you select the wrong Google account,
-reopen the approval page and use the same code with the intended account before
-the code expires.
+First startup generates an Ed25519 key locally and enrolls the public key
+under the account from the saved login. The private key stays on the remote.
+The agent uses its own identity for subsequent connections. With an older
+coordinator, first enrollment still uses the browser approval code.
 
-First startup generates an Ed25519 key locally and prints another approval URL
-and code. Open it in the same browser you used for login so Google can reuse
-your session. Check the Google account, machine name, and code before approval.
-The coordinator enrolls the public key. The private key stays on the remote.
-The agent then waits for a connection.
 `agent enroll --name office-pc` enrolls without starting a program. For a remote
 where you want to store only its agent identity, use the explicit enrollment
 flags:

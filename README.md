@@ -73,14 +73,14 @@ credentials automatically.
    tentaicle agent start --name office-pc
    ```
 
-   Follow the browser approval prompt on first enrollment. Later starts reuse
-   the enrollment. The agent runs in the background under your OS account.
+   The saved login authorizes first enrollment. Later starts reuse the agent's
+   own identity. The agent runs in the background under your OS account.
    Use `tentaicle agent status` to check it or `tentaicle agent stop` to stop it.
 
    To open directly into Codex or Claude, use `--agent codex` or
    `--agent claude` in place of the `--program` option and its arguments.
-   The shorthand loads the remote account's Bash login profile. Aliases in
-   `~/.bashrc` work when the profile sources that file.
+   At startup, the shorthand checks simple commands in the remote account's
+   Bash login shell. Aliases in `~/.bashrc` work when the profile sources that file.
 
 3. Back on your local computer, list your remotes and connect.
 

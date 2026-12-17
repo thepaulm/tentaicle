@@ -65,6 +65,11 @@ whole command as one value to `--agent`. Use either `--agent` or `--program`
 with its arguments after `--`.
 For aliases in `~/.zshrc`, use `--program /bin/zsh -- -ic 'codex'`.
 
+`agent run` and `agent start` check simple commands with a literal,
+unquoted executable or alias name in a Bash login shell before enrolling.
+Compound commands and command names computed by the shell are resolved when
+the session opens.
+
 ## Local host: discover and attach
 
 Keep `client.token` and `ca.crt` on your local machine. From the repository:

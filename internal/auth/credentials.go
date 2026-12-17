@@ -388,17 +388,10 @@ func (s *Service) Poll(ctx context.Context, secret string) (Tokens, string, erro
 				}
 				replaced = true
 			}
-			var count int
-			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM agents WHERE user_id=? AND revoked=0", a.User).Scan(&count); err != nil {
+			result = Tokens{Agent: id, User: a.User, Name: a.Name}
+			if err := insertAgent(ctx, tx, result, a.PublicKey); err != nil {
 				return err
 			}
-			if count >= 128 {
-				return errors.New("machine limit reached")
-			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO agents(id,user_id,name,public_key) VALUES(?,?,?,?)", id, a.User, a.Name, a.PublicKey); err != nil {
-				return errors.New("agent key or name is already enrolled")
-			}
-			result = Tokens{Agent: id, User: a.User, Name: a.Name}
 		} else {
 			var count int
 			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM devices WHERE user_id=? AND revoked=0 AND expires>?", a.User, time.Now().Unix()).Scan(&count); err != nil {

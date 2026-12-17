@@ -100,7 +100,7 @@ Google sign-in is the identity used for both registry access and authorization t
 
 On the local desktop, `tentaicle login --registry https://registry.example.com` starts browser approval and automatically stores that client's revocable credential. Later `machines` and `connect` commands use the saved registry and credential without token-file arguments. Signing in on another desktop gives access to the same owned machines after approving that desktop; no per-remote key transfer or pairing is needed.
 
-On the remote, run `tentaicle login --registry https://registry.example.com` and approve that login. First startup with `tentaicle agent run --name office-pc --program /bin/bash -- -l` then uses the saved registry and verified Google account to initiate enrollment. Generate the key locally and display an approval URL and code. The user may open the URL on a different computer or phone, sign in with the same Google account, confirm the code and machine name, and approve enrollment. Bind the approval transaction to that account's email, public key, and requested name. Only the initiating process's separate secret polling token can retrieve its result. A browser approval code alone must never retrieve a device credential or authorize a different key. Keep `agent enroll` available without starting the agent, with explicit `--registry` and `--approver-email` flags for remotes without a client login.
+On the remote, run `tentaicle login --registry https://registry.example.com` and approve that login. First startup with `tentaicle agent run --name office-pc --program /bin/bash -- -l` uses the saved login to enroll a locally generated agent key. The coordinator verifies the active client credential and binds the key and machine name to its Google account in one transaction. For remotes without a client login, `agent enroll` accepts explicit `--registry` and `--approver-email` flags and uses browser approval. The browser transaction binds the approver's account to the public key and requested name. Only the initiating process's separate polling token retrieves its result.
 
 After approval, save the agent identity and assigned name locally. Subsequent startup reuses it without Google interaction, manual registry edits, or changing the account's OS hostname. An explicitly supplied name must match the enrolled identity; do not silently rename or replace a machine. A duplicate name requires explicit `--replace` enrollment and browser approval before revoking the old identity. A rejected or revoked identity must not trigger silent replacement or fall back to test credentials.
 
@@ -242,7 +242,7 @@ Use unit tests for authorization, credential rotation, approval expiry, protocol
 Acceptance requires:
 
 - Headless CLI login and agent enrollment approved in another device’s browser.
-- First agent startup accepts a name, completes browser approval, and saves its identity without copied credentials or manual registry edits; later startups reuse it.
+- First agent startup accepts a name, uses the saved client login for enrollment, and saves a separate agent identity. Browser approval supports agent-only enrollment and explicit replacement. Later startups reuse the agent identity.
 - Expired or reused approval codes, an incorrect polling secret, a substituted public key or name, and browser approval without CSRF protection are rejected.
 - Forged Google identity tokens and tokens with the wrong issuer, audience, nonce, or expiry are rejected.
 - Owned machines listed correctly; other users cannot discover or access them.

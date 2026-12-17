@@ -99,6 +99,12 @@ type Client struct {
 	mu                sync.Mutex
 }
 
+type httpStatusError int
+
+func (status httpStatusError) Error() string {
+	return fmt.Sprintf("registry request failed (HTTP %d)", status)
+}
+
 func NewClient(origin, dir, role, caFile string) (*Client, error) {
 	if role != "client" && role != "agent" {
 		return nil, errors.New("invalid identity role")
@@ -221,7 +227,7 @@ func (c *Client) Request(ctx context.Context, method, path, bearer string, in, o
 		return ErrDenied
 	}
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("registry request failed (HTTP %d)", res.StatusCode)
+		return httpStatusError(res.StatusCode)
 	}
 	if out == nil {
 		return nil

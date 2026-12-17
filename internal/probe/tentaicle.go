@@ -248,6 +248,11 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		if err := selectedProgram.Validate(); err != nil {
 			return err
 		}
+		if agentCommand != "" {
+			if err := terminal.CheckAgentCommand(ctx, agentCommand); err != nil {
+				return err
+			}
+		}
 	}
 	if agent && os.Geteuid() == 0 {
 		return errors.New("run the agent as your regular user, not root")
@@ -369,15 +374,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 				return err
 			}
 			if !enrolled || *replace {
-				email := *approver
-				if email == "" {
-					var err error
-					email, err = signedInApprover(ctx, loginDir, client.Origin, *ca)
-					if err != nil {
-						return err
-					}
-				}
-				if err := client.Approval(ctx, machine, email, *replace, os.Stderr); err != nil {
+				if err := enrollAgent(ctx, client, loginDir, *ca, machine, *approver, *replace); err != nil {
 					return err
 				}
 			}
@@ -490,18 +487,31 @@ func savedAgentRegistry(agentDir, loginDir string) (string, error) {
 	return saved.Origin, err
 }
 
-func signedInApprover(ctx context.Context, loginDir, origin, ca string) (string, error) {
-	client, err := auth.NewClient("", loginDir, "client", ca)
+func enrollAgent(ctx context.Context, agent *auth.Client, loginDir, ca, machine, email string, replace bool) error {
+	if email != "" {
+		return agent.Approval(ctx, machine, email, replace, os.Stderr)
+	}
+	login, err := auth.NewClient("", loginDir, "client", ca)
 	if err != nil {
-		return "", fmt.Errorf("load the login for agent enrollment (run tentaicle login, or supply --approver-email): %w", err)
+		return fmt.Errorf("load the login for agent enrollment (run tentaicle login, or supply --approver-email): %w", err)
 	}
-	defer client.Close()
-	if client.Origin != origin {
-		return "", fmt.Errorf("sign in to %s or supply --approver-email for this registry", origin)
+	defer login.Close()
+	if login.Origin != agent.Origin {
+		return fmt.Errorf("sign in to %s or supply --approver-email for this registry", agent.Origin)
 	}
-	email, err := client.SignedInEmail(ctx)
+	if !replace {
+		err := agent.EnrollWithLogin(ctx, login, machine)
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "Enrolled agent %q using saved login.\n", machine)
+			return nil
+		}
+		if !errors.Is(err, auth.ErrEnrollmentUnavailable) {
+			return fmt.Errorf("enroll agent with saved login: %w", err)
+		}
+	}
+	email, err = login.SignedInEmail(ctx)
 	if err != nil {
-		return "", fmt.Errorf("read the signed-in Google account (run tentaicle login again if needed): %w", err)
+		return fmt.Errorf("read the signed-in Google account (run tentaicle login again if needed): %w", err)
 	}
-	return email, nil
+	return agent.Approval(ctx, machine, email, replace, os.Stderr)
 }

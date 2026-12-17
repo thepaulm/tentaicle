@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -126,6 +127,76 @@ func TestClientLoginEnrollmentRefreshAndLogoutOverHTTPS(t *testing.T) {
 	}
 	if _, err := restarted.Access(f.ctx); err == nil {
 		t.Fatal("logout retained an approved identity")
+	}
+}
+
+func TestAgentEnrollmentUsesSavedLoginAndRecoversLostResponse(t *testing.T) {
+	f := authFixture(t)
+	f.user(t, "alice@example.test", "alice")
+	ca := testCA(t, f)
+	login, err := NewClient(f.http.URL, filepath.Join(t.TempDir(), "client"), "client", ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer login.Close()
+	approveRunningClient(t, f, login, "desktop")
+	agent, err := NewClient(f.http.URL, filepath.Join(t.TempDir(), "agent"), "agent", ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := agentEnrollment{Name: "office", PublicKey: pub}
+	seed := base64.RawURLEncoding.EncodeToString(key.Seed())
+	if err := agent.withState(f.ctx, func(state *LocalState) error {
+		state.Name, state.Seed = request.Name, seed
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var registered enrolledAgent
+	if err := login.Authenticated(f.ctx, http.MethodPost, enrollAgentPath, request, &registered); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.EnrollWithLogin(f.ctx, login, "office"); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := LoadState(agent.Dir, "agent")
+	if err != nil || saved.ID == "" || saved.ID != registered.Agent || saved.Seed != seed ||
+		saved.ApproverEmail != "alice@example.test" || saved.Tokens.Refresh != "" {
+		t.Fatal("retry did not recover the same agent identity with separate credentials")
+	}
+	access, err := agent.Access(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.Request(f.ctx, http.MethodPost, enrollAgentPath, access, request, nil); !errors.Is(err, ErrDenied) {
+		t.Fatalf("agent credential enrolled an agent: %v", err)
+	}
+	anotherKey, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflict := agentEnrollment{Name: request.Name, PublicKey: anotherKey}
+	if err := login.Authenticated(f.ctx, http.MethodPost, enrollAgentPath, conflict, nil); err != httpStatusError(http.StatusConflict) {
+		t.Fatalf("enrollment replaced an existing name: %v", err)
+	}
+	loginAccess, err := login.Access(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := login.Logout(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := login.Request(f.ctx, http.MethodPost, enrollAgentPath, loginAccess, conflict, nil); !errors.Is(err, ErrDenied) {
+		t.Fatalf("revoked login enrolled an agent: %v", err)
+	}
+	if _, err := f.s.Authenticate(f.ctx, access); err != nil {
+		t.Fatalf("client logout revoked the separate agent: %v", err)
 	}
 }
 

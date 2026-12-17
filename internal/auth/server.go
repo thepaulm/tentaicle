@@ -229,6 +229,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		respond(w, pending)
+	case "POST " + enrollAgentPath:
+		if !s.allowRate(r, "enroll-agent", 10) {
+			deny(w, http.StatusTooManyRequests)
+			return
+		}
+		s.enrollAgent(w, r)
 	case "POST /v1/auth/poll":
 		if !s.allowRate(r, "poll", 120) {
 			deny(w, http.StatusTooManyRequests)
