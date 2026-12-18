@@ -40,7 +40,7 @@ const tentaicleUsage = `usage: tentaicle login [flags]
        tentaicle users add [flags] <google-email>
 
 shared flags: --registry <https-origin> --state-dir <private-directory>
-agent run flags: --name <machine> [--program <executable> | --agent <bash-command>] [--replace] [--allow-exec]
+agent run flags: --name <machine> [--program <executable> | --agent <shell-command>] [--replace] [--allow-exec]
 Google agent identities are saved separately by machine name.
 Google agent enrollment uses your saved login, or accepts --registry and --approver-email.
 test mode only: --token-file <file> --registry-ca <file>
@@ -103,9 +103,9 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	program := flags.String("program", "", "program to run on this agent, e.g. /bin/bash")
 	var agentCommand string
 	if command == "agent run" || command == "agent start" {
-		flags.Func("agent", "command to run with /bin/bash -lic, e.g. codex", func(value string) error {
+		flags.Func("agent", "command to run with your login shell's -lic, e.g. codex", func(value string) error {
 			if strings.TrimSpace(value) == "" {
-				return errors.New("a Bash command is required")
+				return errors.New("a shell command is required")
 			}
 			agentCommand = value
 			return nil
@@ -242,7 +242,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			if *program != "" || flags.NArg() != 0 {
 				return errors.New("--agent cannot be combined with --program or trailing program arguments")
 			}
-			selectedProgram = terminal.Program{Path: "/bin/bash", Args: []string{"-lic", agentCommand}}
+			selectedProgram = terminal.AgentProgram(agentCommand)
 		}
 		selectedProgram.AllowExec = *allowExec
 		if err := selectedProgram.Validate(); err != nil {

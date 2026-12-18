@@ -49,24 +49,33 @@ Reattachment keeps the program's existing working directory, environment, and jo
 
 ### Launch an agent command directly
 
-Use `--agent` to run a Bash command or alias when a client connects.
+Use `--agent` to run a command or alias when a client connects.
 
 ```sh
 ./tentaicle agent run --name remote-a --agent codex
 ./tentaicle agent run --name remote-b --agent claude
 ```
 
-`--agent codex` is shorthand for `--program /bin/bash -- -lic 'codex'`.
-Interactive login Bash loads `/etc/profile` and the first readable file among
-`~/.bash_profile`, `~/.bash_login`, and `~/.profile`. To use aliases from
-`~/.bashrc`, source it from your login profile or use
-`--program /bin/bash -- -ic 'codex'`. To pass arguments to the tool, quote the
-whole command as one value to `--agent`. Use either `--agent` or `--program`
-with its arguments after `--`.
-For aliases in `~/.zshrc`, use `--program /bin/zsh -- -ic 'codex'`.
+`--agent codex` is shorthand for `--program <login shell> -- -lic 'codex'`,
+where the login shell is the remote account's (from `/etc/passwd` on Linux,
+Directory Services on macOS). It runs as an interactive login shell, so it
+finds programs on the `PATH` that shell's profile sets up, such as
+`~/.local/bin` added in `~/.zshrc` or `~/.bash_profile`. Bash, zsh, fish, sh,
+dash, ash, ksh, mksh, oksh and yash are used as they are; for any other login
+shell (csh, tcsh, a nologin shell) `--agent` uses `/bin/bash`.
+
+Each shell reads its own startup files. Interactive login Bash loads
+`/etc/profile` and the first readable file among `~/.bash_profile`,
+`~/.bash_login`, and `~/.profile`; to use aliases from `~/.bashrc`, source it
+from your login profile or use `--program /bin/bash -- -ic 'codex'`.
+Interactive login zsh loads `~/.zprofile` and `~/.zshrc` (in an account with
+no zsh startup files, it runs as a login shell only, so zsh's new-user menu
+doesn't wait for a key), and fish loads `~/.config/fish/config.fish`. To pass arguments to the tool, quote the whole
+command as one value to `--agent`, in the login shell's syntax. Use either
+`--agent` or `--program` with its arguments after `--`.
 
 `agent run` and `agent start` check simple commands with a literal,
-unquoted executable or alias name in a Bash login shell before enrolling.
+unquoted executable or alias name in that login shell before enrolling.
 Compound commands and command names computed by the shell are resolved when
 the session opens.
 

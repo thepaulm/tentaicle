@@ -224,8 +224,8 @@ unset TENTAICLE_TOKEN_FILE TENTAICLE_REGISTRY_CA
 ```
 
 To start Codex directly when a client connects, use
-`./tentaicle agent run --name office-pc --agent codex`. Bash loads the remote
-account's login profile, including any aliases it defines or sources. See
+`./tentaicle agent run --name office-pc --agent codex`. The remote account's
+login shell loads its profile, including any `PATH` and aliases it sets up. See
 [Launch an agent command directly](terminal-test.md#launch-an-agent-command-directly).
 
 First startup generates an Ed25519 key locally and enrolls the public key
