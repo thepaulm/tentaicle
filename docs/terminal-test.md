@@ -68,11 +68,13 @@ Each shell reads its own startup files. Interactive login Bash loads
 `/etc/profile` and the first readable file among `~/.bash_profile`,
 `~/.bash_login`, and `~/.profile`; to use aliases from `~/.bashrc`, source it
 from your login profile or use `--program /bin/bash -- -ic 'codex'`.
-Interactive login zsh loads `~/.zprofile` and `~/.zshrc` (in an account with
-no zsh startup files, it runs as a login shell only, so zsh's new-user menu
-doesn't wait for a key), and fish loads `~/.config/fish/config.fish`. To pass arguments to the tool, quote the whole
-command as one value to `--agent`, in the login shell's syntax. Use either
-`--agent` or `--program` with its arguments after `--`.
+Interactive login zsh reads `.zprofile` and `.zshrc` from its startup directory,
+which defaults to the account's home directory and can be set with `ZDOTDIR`.
+If zsh finds no user startup files, Tentaicle uses a noninteractive login
+shell to avoid the new-user menu. Fish loads `~/.config/fish/config.fish`.
+To pass arguments to the tool, quote the whole command as one value to
+`--agent`, in the login shell's syntax. Use either `--agent` or `--program`
+with its arguments after `--`.
 
 `agent run` and `agent start` check simple commands with a literal,
 unquoted executable or alias name in that login shell before enrolling.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
@@ -42,45 +43,53 @@ func agentShellFor(shell string) string {
 
 // AgentProgram runs command as an interactive login shell does, so it finds
 // the PATH and aliases the account set up for that shell.
-func AgentProgram(command string) Program {
-	shell := AgentShell()
-	return Program{Path: shell, Args: []string{agentShellFlags(shell, homeDir()), command}}
+func AgentProgram(ctx context.Context, command string) Program {
+	return agentProgram(ctx, AgentShell(), command)
 }
 
-// agentShellFlags are "-lic", except for zsh in an account with no zsh startup
-// files: interactive zsh then runs zsh-newuser-install, which waits for a
-// keypress before the command runs. With no files there's nothing interactive
-// to load, so a login shell alone finds the same commands.
-func agentShellFlags(shell, home string) string {
-	if filepath.Base(shell) != "zsh" || home == "" {
-		return "-lic"
-	}
-	for _, name := range []string{".zshenv", ".zprofile", ".zshrc", ".zlogin"} {
-		if _, err := os.Stat(filepath.Join(home, name)); err == nil {
-			return "-lic"
+func agentProgram(ctx context.Context, shell, command string) Program {
+	flags := "-lic"
+	if filepath.Base(shell) == "zsh" && os.Geteuid() != 0 {
+		if account, err := user.Current(); err == nil {
+			flags = zshAgentFlags(ctx, shell, account)
 		}
 	}
-	return "-lc"
+	return Program{Path: shell, Args: []string{flags, command}}
 }
 
-func homeDir() string {
-	account, err := user.Current()
+// zsh checks for user startup files after reading the system zshenv. Use -f
+// to read that same system file with the login and interactive flags set,
+// without running the new-user menu or sourcing the user's startup files.
+func zshAgentFlags(ctx context.Context, shell string, account *user.User) string {
+	env, err := environment(account, agentCommandProbeStart)
 	if err != nil {
-		return ""
+		return "-lic"
 	}
-	return account.HomeDir
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, shell, "-flic", `dotdir=${ZDOTDIR-$HOME}
+		for file in .zshenv .zprofile .zshrc .zlogin; do
+			[[ -e "$dotdir/$file" ]] && builtin exit 0
+		done
+		builtin exit 42`)
+	cmd.Dir = account.HomeDir
+	cmd.Env = env
+	// Only use noninteractive zsh when the probe confirms there are no files.
+	if err, ok := cmd.Run().(*exec.ExitError); ok && err.ExitCode() == 42 {
+		return "-lc"
+	}
+	return "-lic"
 }
 
-// CheckAgentCommand looks up a simple command under the same login shell
-// profile and terminal environment used for sessions.
-func CheckAgentCommand(ctx context.Context, command string) error {
-	return checkAgentCommand(ctx, AgentShell(), command)
-}
+var agentCommandProbeStart = Start{Term: "xterm-256color", Size: Size{Rows: 24, Cols: 80}}
 
-func checkAgentCommand(ctx context.Context, shell, command string) error {
-	name, err := simpleCommandName(command)
+// CheckAgentCommand checks a Program returned by AgentProgram under the same
+// login shell profile and terminal environment used for sessions.
+func CheckAgentCommand(ctx context.Context, program Program) error {
+	shellName := filepath.Base(program.Path)
+	name, err := simpleCommandName(program.Args[1])
 	if err != nil {
-		if filepath.Base(shell) != "bash" {
+		if shellName != "bash" {
 			// Another shell's syntax; let that shell read it.
 			return nil
 		}
@@ -94,12 +103,12 @@ func checkAgentCommand(ctx context.Context, shell, command string) error {
 	// quotes, backslashes or expansions, so single quotes keep it literal in
 	// every supported shell.
 	lookup := `command -v '` + name + `' >/dev/null || exit 127`
-	if filepath.Base(shell) == "fish" {
+	if shellName == "fish" {
 		// fish's `command -v` finds only executables; `type -q` also finds functions.
 		lookup = `type -q '` + name + `'; or exit 127`
 	}
-	probe := Program{Path: shell, Args: []string{agentShellFlags(shell, homeDir()), lookup}}
-	session, err := Launch(probe, Start{Term: "xterm-256color", Size: Size{Rows: 24, Cols: 80}})
+	probe := Program{Path: program.Path, Args: []string{program.Args[0], lookup}}
+	session, err := Launch(probe, agentCommandProbeStart)
 	if err != nil {
 		return fmt.Errorf("check --agent command: %w", err)
 	}
@@ -114,7 +123,6 @@ func checkAgentCommand(ctx context.Context, shell, command string) error {
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	shellName := filepath.Base(shell)
 	select {
 	case <-ctx.Done():
 		return fmt.Errorf("check --agent command %q: %w", name, ctx.Err())

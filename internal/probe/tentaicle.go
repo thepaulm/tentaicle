@@ -242,14 +242,14 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			if *program != "" || flags.NArg() != 0 {
 				return errors.New("--agent cannot be combined with --program or trailing program arguments")
 			}
-			selectedProgram = terminal.AgentProgram(agentCommand)
+			selectedProgram = terminal.AgentProgram(ctx, agentCommand)
 		}
 		selectedProgram.AllowExec = *allowExec
 		if err := selectedProgram.Validate(); err != nil {
 			return err
 		}
 		if agentCommand != "" {
-			if err := terminal.CheckAgentCommand(ctx, agentCommand); err != nil {
+			if err := terminal.CheckAgentCommand(ctx, selectedProgram); err != nil {
 				return err
 			}
 		}
