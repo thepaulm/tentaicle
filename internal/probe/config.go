@@ -14,6 +14,7 @@ type userConfig struct {
 	Registry     string `json:"registry"`
 	InhibitSleep bool   `json:"inhibit_sleep"`
 	RelayOnly    bool   `json:"relay_only"`
+	LogLevel     string `json:"log_level"`
 }
 
 func readUserConfig() (userConfig, error) {

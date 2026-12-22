@@ -38,12 +38,12 @@ func (capture *safeLog) contains(value string) bool {
 
 func connectedTerminals(t *testing.T, ctx context.Context, logger *log.Logger) (peerChannel, peerChannel) {
 	t.Helper()
-	agent, err := newPeer(ctx, webrtc.Configuration{}, true, false, true, logger)
+	agent, err := newPeer(ctx, webrtc.Configuration{}, true, false, true, logger, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(agent.Close)
-	client, err := newPeer(ctx, webrtc.Configuration{}, true, false, true, logger)
+	client, err := newPeer(ctx, webrtc.Configuration{}, true, false, true, logger, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

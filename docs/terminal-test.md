@@ -37,13 +37,13 @@ chmod 600 ./agent.token
   --program /bin/bash -- -l
 ```
 
-The agent registers immediately and waits for an authenticated terminal client. Leave this foreground agent running for the test. Its startup console shows connection metadata, not the program's terminal output.
+The agent registers immediately and waits for an authenticated terminal client. Leave this foreground agent running for the test. Add `--log-level debug` to see connection metadata such as ICE candidates in its console. The default level is `warn`.
 
 In this test mode, `--name` must match the machine name assigned to `agent.token` in the coordinator's private `registry.json`. Changing only the startup flag cannot rename a remote. To rename the test machine, change that agent credential's `machine` value on the coordinator, restart the coordinator, and use the same new name in `agent run --name` and `connect`. Existing tokens and TLS files remain valid. The [Google enrollment flow](google-auth.md) lets you choose a name on first startup and approve it through a browser, without copying credentials or editing the registry.
 
 `--program` is an executable path or a bare name resolved from the standard system executable path. Put application arguments after `--`. For example, `--program /bin/bash -- --noprofile --norc -i` starts interactive Bash without startup files. Arguments are passed directly to the program, with no shell command-string interpretation added by Tentaicle. Only the remote launch chooses the executable and arguments; the connecting client cannot replace them.
 
-Programs start in the account's home directory with a minimal environment: account identity/home, a standard `PATH`, the account's login shell, the client's terminal type and locale, and a `TENTAICLE_SESSION` marker. Agent variables such as `SSH_AUTH_SOCK`, `DISPLAY`, and `DBUS_SESSION_BUS_ADDRESS` are not inherited. Use Bash's `-l` argument when you want its login startup files to set up the rest of your environment.
+Programs start in the directory where you launched the agent. Their environment includes the account identity, `HOME`, `PWD`, a standard `PATH`, the account's login shell, the client's terminal type and locale, and a `TENTAICLE_SESSION` marker. Agent variables such as `SSH_AUTH_SOCK`, `DISPLAY`, and `DBUS_SESSION_BUS_ADDRESS` are not inherited. Use Bash's `-l` argument when you want its login startup files to set up the rest of your environment.
 
 Reattachment keeps the program's existing working directory, environment, and jobs. `TERM` and locale remain those of the first client; attaching from a different terminal type may render imperfectly. If the program exits, the agent waits and starts a fresh instance of the configured program when the next client attaches.
 

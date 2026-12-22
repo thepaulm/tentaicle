@@ -169,7 +169,7 @@ func testRegistryTerminalClients(t *testing.T, approved bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		peer, err := newPeer(ctx, webrtc.Configuration{}, true, false, true, logger)
+		peer, err := newPeer(ctx, webrtc.Configuration{}, true, false, true, logger, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

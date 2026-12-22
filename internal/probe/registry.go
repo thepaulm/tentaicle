@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/pion/logging"
 	"github.com/pion/webrtc/v4"
 	"github.com/thepaulm/tentaicle/internal/auth"
 	"github.com/thepaulm/tentaicle/internal/registry"
@@ -29,6 +30,7 @@ type registryOptions struct {
 	machines, json, relay     bool
 	terminal                  bool
 	program                   terminal.Program
+	agentLogLevel             logging.LogLevel
 	account                   *auth.Client
 	stateDir                  string
 	request                   terminal.Start
@@ -85,11 +87,11 @@ func runRegistry(ctx context.Context, options registryOptions, logger *log.Logge
 		}
 		var exit *terminal.ExitError
 		if errors.As(err, &exit) {
-			logger.Printf("program exited with status %d; agent is waiting for another client", exit.Code)
+			diagnosticLogf(logger, options.agentLogLevel, logging.LogLevelInfo, "program exited with status %d; agent is waiting for another client", exit.Code)
 		} else if err != nil {
-			logger.Printf("connection ended: %v; agent will register again", err)
+			diagnosticLogf(logger, options.agentLogLevel, logging.LogLevelWarn, "connection ended: %v; agent will register again", err)
 		} else {
-			logger.Print("terminal connection ended; agent is waiting for another client")
+			diagnosticLogf(logger, options.agentLogLevel, logging.LogLevelInfo, "terminal connection ended; agent is waiting for another client")
 		}
 		// A new signaling socket releases the previous connection on existing
 		// coordinators. Keep the Host (and its shell) across these registrations.
@@ -224,14 +226,14 @@ func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.L
 				return errors.New("registry does not support terminal registration; update its binary")
 			}
 			if registered.Concurrent {
-				logger.Printf("registered machine %q; waiting for clients", options.register)
+				diagnosticLogf(logger, options.agentLogLevel, logging.LogLevelInfo, "registered machine %q; waiting for clients", options.register)
 				if onRegistered != nil {
 					onRegistered()
 				}
 				return serveOffers(ctx, ws, ready, options, logger, host)
 			}
 		}
-		logger.Printf("registered machine %q; waiting for a client", options.register)
+		diagnosticLogf(logger, options.agentLogLevel, logging.LogLevelInfo, "registered machine %q; waiting for a client", options.register)
 		if onRegistered != nil {
 			onRegistered()
 		}
@@ -262,7 +264,7 @@ func runPeer(ctx context.Context, ws *websocket.Conn, ready, offer registry.Mess
 	if options.relay {
 		config.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}
-	peer, err := newPeer(ctx, config, false, options.relay, options.terminal, logger)
+	peer, err := newPeer(ctx, config, false, options.relay, options.terminal, logger, options.agentLogLevel)
 	if err != nil {
 		return err
 	}
@@ -410,7 +412,7 @@ func runPeer(ctx context.Context, ws *websocket.Conn, ready, offer registry.Mess
 					return err
 				}
 			}
-			logger.Print("authenticated terminal connection; attaching configured program")
+			diagnosticLogf(logger, options.agentLogLevel, logging.LogLevelInfo, "authenticated terminal connection; attaching configured program")
 			if host != nil {
 				err = host.AttachDevice(sessionCtx, wire, device)
 			} else {
@@ -561,7 +563,7 @@ func serveOffers(ctx context.Context, ws *websocket.Conn, ready registry.Message
 				defer stop()
 				if err := runPeer(peerCtx, ws, ready, message, options, logger, host, false); err != nil && !errors.Is(err, context.Canceled) {
 					// Terminal bytes and authorization material stay out of agent logs.
-					logger.Printf("terminal connection ended: %v", err)
+					diagnosticLogf(logger, options.agentLogLevel, logging.LogLevelWarn, "terminal connection ended: %v", err)
 				}
 				activeMu.Lock()
 				delete(active, message.ConnectionID)

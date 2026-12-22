@@ -134,12 +134,12 @@ func agentStatus(ctx context.Context, dir string, stop bool) error {
 	}
 }
 
-func startAgent(ctx context.Context, dir, origin, name, ca string, relay, inhibit bool, program terminal.Program) error {
+func startAgent(ctx context.Context, dir, origin, name, ca, logLevel string, relay, inhibit bool, program terminal.Program) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	args := []string{"agent", "run", "--state-dir", dir, "--registry", origin, "--name", name}
+	args := []string{"agent", "run", "--state-dir", dir, "--registry", origin, "--name", name, "--log-level", logLevel}
 	if ca != "" {
 		args = append(args, "--registry-ca", ca)
 	}
@@ -158,8 +158,8 @@ func startAgent(ctx context.Context, dir, origin, name, ca string, relay, inhibi
 	defer read.Close()
 	defer write.Close()
 	cmd := exec.Command(executable, args...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), readyEnv+"=3")
+	cmd.Dir = program.Dir
+	cmd.Env = append(cmd.Environ(), readyEnv+"=3")
 	cmd.ExtraFiles = []*os.File{write}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

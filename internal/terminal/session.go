@@ -21,6 +21,7 @@ const defaultPath = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/
 type Program struct {
 	Path string
 	Args []string
+	Dir  string
 	// AllowExec lets authorized clients run arbitrary commands (tentaicle exec).
 	AllowExec bool
 }
@@ -119,7 +120,8 @@ func Launch(program Program, start Start) (*Session, error) {
 		return nil, fmt.Errorf("look up account: %w", err)
 	}
 	if program.Path == "" {
-		program = Program{Path: loginShell(account), Args: []string{"-l"}}
+		program.Path = loginShell(account)
+		program.Args = []string{"-l"}
 	}
 	path, err := resolveProgram(program.Path)
 	if err != nil {
@@ -130,7 +132,11 @@ func Launch(program Program, start Start) (*Session, error) {
 		return nil, err
 	}
 	cmd := exec.Command(path, program.Args...)
-	cmd.Dir, cmd.Env = account.HomeDir, env
+	cmd.Dir = program.Dir
+	if cmd.Dir == "" {
+		cmd.Dir = account.HomeDir
+	}
+	cmd.Env = append(env, "PWD="+cmd.Dir)
 	master, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: start.Size.Rows, Cols: start.Size.Cols})
 	if err != nil {
 		return nil, fmt.Errorf("start configured program in PTY: %w", err)

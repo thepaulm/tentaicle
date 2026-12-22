@@ -107,7 +107,7 @@ func CheckAgentCommand(ctx context.Context, program Program) error {
 		// fish's `command -v` finds only executables; `type -q` also finds functions.
 		lookup = `type -q '` + name + `'; or exit 127`
 	}
-	probe := Program{Path: program.Path, Args: []string{program.Args[0], lookup}}
+	probe := Program{Path: program.Path, Args: []string{program.Args[0], lookup}, Dir: program.Dir}
 	session, err := Launch(probe, agentCommandProbeStart)
 	if err != nil {
 		return fmt.Errorf("check --agent command: %w", err)

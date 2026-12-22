@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pion/logging"
 	"github.com/thepaulm/tentaicle/internal/auth"
 	"github.com/thepaulm/tentaicle/internal/terminal"
 )
@@ -40,7 +41,7 @@ const tentaicleUsage = `usage: tentaicle login [flags]
        tentaicle users add [flags] <google-email>
 
 shared flags: --registry <https-origin> --state-dir <private-directory>
-agent run flags: --name <machine> [--program <executable> | --agent <shell-command>] [--replace] [--allow-exec]
+agent run/start flags: --name <machine> [--program <executable> | --agent <shell-command>] [--log-level <level>] [--replace] [--allow-exec]
 Google agent identities are saved separately by machine name.
 Google agent enrollment uses your saved login, or accepts --registry and --approver-email.
 test mode only: --token-file <file> --registry-ca <file>
@@ -59,7 +60,12 @@ func Tentaicle(args []string) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	logger := log.New(os.Stderr, "", log.Ltime|log.Lmicroseconds)
-	return tentaicleExitCode(args[0], tentaicleCommand(ctx, args, logger), logger)
+	code := tentaicleExitCode(args[0], tentaicleCommand(ctx, args, logger), logger)
+	if logFile, ok := logger.Writer().(*agentLog); ok {
+		logger.SetOutput(io.Discard)
+		logFile.Close()
+	}
+	return code
 }
 
 func tentaicleExitCode(command string, err error, logger *log.Logger) int {
@@ -101,8 +107,11 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	relay := flags.Bool("relay-only", false, "require a TURN relay connection")
 	name := flags.String("name", "", "machine name or login device label")
 	program := flags.String("program", "", "program to run on this agent, e.g. /bin/bash")
+	runAgent := command == "agent run" || command == "agent start"
 	var agentCommand string
-	if command == "agent run" || command == "agent start" {
+	var logLevel string
+	if runAgent {
+		flags.StringVar(&logLevel, "log-level", "warn", "agent log level: error, warn, info, or debug")
 		flags.Func("agent", "command to run with your login shell's -lic, e.g. codex", func(value string) error {
 			if strings.TrimSpace(value) == "" {
 				return errors.New("a shell command is required")
@@ -128,9 +137,12 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		}
 		return err
 	}
-	runAgent := command == "agent run" || command == "agent start"
 	agent := runAgent || command == "agent enroll"
 	local := strings.HasPrefix(command, "local ") || command == "agent stop" || command == "agent status"
+	var agentLevel logging.LogLevel
+	if runAgent {
+		agentLogPrefix(logger, *name)
+	}
 	if !local {
 		config, err := readUserConfig()
 		if err != nil {
@@ -144,6 +156,17 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			return err
 		}
 		if runAgent {
+			if !flagVisits(flags)["log-level"] {
+				if value, ok := os.LookupEnv("TENTAICLE_LOG_LEVEL"); ok {
+					logLevel = value
+				} else if config.LogLevel != "" {
+					logLevel = config.LogLevel
+				}
+			}
+			agentLevel, err = parseAgentLogLevel(logLevel)
+			if err != nil {
+				return err
+			}
 			*inhibit, err = configBool(flags, "inhibit-sleep", "TENTAICLE_INHIBIT_SLEEP", config.InhibitSleep)
 			if err != nil {
 				return err
@@ -244,6 +267,11 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			}
 			selectedProgram = terminal.AgentProgram(ctx, agentCommand)
 		}
+		dir, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("get agent launch directory: %w", err)
+		}
+		selectedProgram.Dir = dir
 		selectedProgram.AllowExec = *allowExec
 		if err := selectedProgram.Validate(); err != nil {
 			return err
@@ -257,7 +285,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	if agent && os.Geteuid() == 0 {
 		return errors.New("run the agent as your regular user, not root")
 	}
-	options := registryOptions{origin: *origin, tokenFile: *token, caFile: *ca, relay: *relay, json: *jsonOutput, terminal: true, program: selectedProgram}
+	options := registryOptions{origin: *origin, tokenFile: *token, caFile: *ca, relay: *relay, json: *jsonOutput, terminal: true, program: selectedProgram, agentLogLevel: agentLevel}
 	if *token != "" {
 		if command != "agent run" && command != "connect" && command != "machines" {
 			return errors.New("this command requires Google sign-in; unset TENTAICLE_TOKEN_FILE and omit --token-file")
@@ -273,6 +301,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			if options.register == "" {
 				options.register = "remote-test"
 			}
+			agentLogPrefix(logger, options.register)
 		}
 	} else {
 		role := "client"
@@ -365,6 +394,12 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 					machine = auth.SafeDeviceName()
 				}
 			}
+			if runAgent {
+				agentLogPrefix(logger, machine)
+				if agentReadyFile() != nil {
+					logger.SetOutput(&agentLog{dir: client.Dir})
+				}
+			}
 			savedApprover := *approver
 			if *replace {
 				savedApprover = ""
@@ -383,17 +418,12 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			}
 			if command == "agent start" {
 				if enabled, _ := logoutKillsProcesses(ctx); enabled {
-					logger.Print("logind KillUserProcesses=yes may stop the agent when you log out")
+					diagnosticLogf(logger, agentLevel, logging.LogLevelWarn, "logind KillUserProcesses=yes may stop the agent when you log out")
 				}
 				lock.Close()
-				return startAgent(ctx, client.Dir, client.Origin, machine, *ca, *relay, *inhibit, selectedProgram)
+				return startAgent(ctx, client.Dir, client.Origin, machine, *ca, logLevel, *relay, *inhibit, selectedProgram)
 			}
 			options.register, options.stateDir = machine, client.Dir
-			if agentReadyFile() != nil {
-				logFile := &agentLog{dir: client.Dir}
-				logger.SetOutput(logFile)
-				defer logFile.Close()
-			}
 			if *inhibit {
 				if err := writeAgentMarker(client.Dir, "inhibiting", []byte("requested\n")); err != nil {
 					return err
@@ -401,7 +431,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 				defer os.Remove(filepath.Join(client.Dir, "inhibiting"))
 				release, err := inhibitSleep(ctx)
 				if err != nil {
-					logger.Printf("sleep inhibition unavailable: %v", err)
+					diagnosticLogf(logger, agentLevel, logging.LogLevelWarn, "sleep inhibition unavailable: %v", err)
 				} else {
 					defer release()
 					if err := writeAgentMarker(client.Dir, "inhibiting", []byte("active\n")); err != nil {

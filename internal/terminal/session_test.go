@@ -72,6 +72,18 @@ func TestSessionEnvironmentPTYAndHome(t *testing.T) {
 	}
 }
 
+func TestSessionStartsInProgramDirectory(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := testProgram(t, Program{Path: "/bin/sh", Args: []string{"-c", `pwd; printf '%s\n' "$PWD"`}, Dir: dir})
+	want := strings.Join([]string{dir, dir}, "\r\n")
+	if got := strings.TrimSpace(string(readSession(t, session))); got != want {
+		t.Fatalf("session working directory and PWD = %q, want %q", got, want)
+	}
+}
+
 func TestInvalidStartDoesNotLaunchProgram(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "must-not-exist")
 	_, err := Launch(Program{Path: "/bin/sh", Args: []string{"-c", "touch " + marker}}, Start{Size: Size{}, Term: "xterm"})

@@ -12,6 +12,7 @@ import (
 
 	"github.com/thepaulm/tentaicle/internal/transport"
 
+	"github.com/pion/logging"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -31,14 +32,17 @@ type probePeer struct {
 }
 
 func newProbePeer(config webrtc.Configuration, loopback, relay bool, logger *log.Logger) (*probePeer, error) {
-	return newPeer(context.Background(), config, loopback, relay, false, logger)
+	return newPeer(context.Background(), config, loopback, relay, false, logger, 0)
 }
 
 func (p *probePeer) Close() { p.cancel(); p.pc.Close() }
 
-func newPeer(ctx context.Context, config webrtc.Configuration, loopback, relay, terminalMode bool, logger *log.Logger) (*probePeer, error) {
+func newPeer(ctx context.Context, config webrtc.Configuration, loopback, relay, terminalMode bool, logger *log.Logger, agentLevel logging.LogLevel) (*probePeer, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	settings := webrtc.SettingEngine{}
+	if agentLevel != 0 {
+		settings.LoggerFactory = agentLoggerFactory{logger: logger, level: agentLevel}
+	}
 	settings.SetSCTPMaxReceiveBufferSize(256 * 1024)
 	settings.SetSCTPMaxMessageSize(transport.MaxFrameSize)
 	settings.SetIncludeLoopbackCandidate(true)
@@ -60,14 +64,14 @@ func newPeer(ctx context.Context, config webrtc.Configuration, loopback, relay, 
 		}
 	}
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-		logger.Printf("peer state: %s", state)
+		diagnosticLogf(logger, agentLevel, logging.LogLevelDebug, "peer state: %s", state)
 		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateDisconnected {
 			reportError(fmt.Errorf("peer %s", state))
 		}
 	})
 	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
 		if candidate != nil {
-			logger.Printf("gathered %s candidate (%s)", candidate.Typ, candidate.Protocol)
+			diagnosticLogf(logger, agentLevel, logging.LogLevelDebug, "gathered %s candidate (%s)", candidate.Typ, candidate.Protocol)
 		}
 	})
 	var channelSeen atomic.Bool
@@ -85,7 +89,7 @@ func newPeer(ctx context.Context, config webrtc.Configuration, loopback, relay, 
 			wire = transport.NewChannel(ctx, dc, reportError)
 		}
 		dc.OnOpen(func() {
-			logger.Printf("data channel open: %s (reliable, ordered)", dc.Label())
+			diagnosticLogf(logger, agentLevel, logging.LogLevelDebug, "data channel open: %s (reliable, ordered)", dc.Label())
 			transport := pc.SCTP().Transport().ICETransport()
 			pair, pairErr := transport.GetSelectedCandidatePair()
 			if pairErr != nil || pair == nil {
@@ -96,7 +100,7 @@ func newPeer(ctx context.Context, config webrtc.Configuration, loopback, relay, 
 			if pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay {
 				path = "relayed"
 			}
-			logger.Printf("selected path: %s (local=%s remote=%s)", path, pair.Local.Typ, pair.Remote.Typ)
+			diagnosticLogf(logger, agentLevel, logging.LogLevelDebug, "selected path: %s (local=%s remote=%s)", path, pair.Local.Typ, pair.Remote.Typ)
 			if relay && path != "relayed" {
 				reportError(errors.New("relay-only connection selected a direct path"))
 				return

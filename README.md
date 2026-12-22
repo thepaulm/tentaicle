@@ -77,11 +77,20 @@ credentials automatically.
    own identity. The agent runs in the background under your OS account.
    Use `tentaicle agent status` to check it or `tentaicle agent stop` to stop it.
 
+   Agent logs begin with the date, time, and machine name. By default they show
+   warnings and errors. Use `--log-level debug` on `agent run` or `agent start`
+   to see WebRTC and ICE candidate details, or choose `info` or `error`.
+   You can also set `TENTAICLE_LOG_LEVEL` or the `log_level` key in the user
+   config. Background diagnostics go to `agent.log` in the agent's state directory.
+
    To open directly into Codex or Claude, use `--agent codex` or
    `--agent claude` in place of the `--program` option and its arguments.
    The shorthand runs in the remote account's own login shell (Bash, zsh, fish
    and other sh-like shells; `/bin/bash` otherwise), so it finds what that
    shell's profile puts on `PATH`, and checks simple commands there at startup.
+   New sessions start in the directory where you ran `agent run` or `agent start`.
+   For example, run `tentaicle agent start --name office-pc --agent 'codex resume'`
+   from the project directory.
 
 3. Back on your local computer, list your remotes and connect.
 
