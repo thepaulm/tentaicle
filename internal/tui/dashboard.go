@@ -1,13 +1,9 @@
-// Package tui presents the remote inventory and hands the screen to the
-// existing terminal client for interactive sessions.
+// Package tui presents the remote inventory and connected terminal sessions.
 package tui
 
 import (
 	"cmp"
 	"context"
-	"errors"
-	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +13,6 @@ import (
 	"github.com/thepaulm/tentaicle/internal/probe"
 	"github.com/thepaulm/tentaicle/internal/registry"
 	"github.com/thepaulm/tentaicle/internal/terminal"
-	"golang.org/x/term"
 )
 
 type selection struct{ machine, session string }
@@ -56,90 +51,7 @@ type dashboard struct {
 	name          string
 }
 
-func Run(ctx context.Context, client *probe.DashboardClient) error {
-	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
-		return errors.New("tentaicle-tui requires interactive stdin and stdout")
-	}
-	var view dashboard
-	for ctx.Err() == nil {
-		screen, err := tcell.NewScreen()
-		if err != nil {
-			return fmt.Errorf("open dashboard screen: %w", err)
-		}
-		if err := screen.Init(); err != nil {
-			return fmt.Errorf("initialize dashboard screen: %w", err)
-		}
-		request, err := view.browse(ctx, screen, client)
-		if request == nil || err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "Connecting to %s…\n", request.machine)
-		view.notice = ""
-		if err := client.OpenSession(ctx, request.machine, request.start); err != nil {
-			view.notice = err.Error()
-		} else {
-			view.notice = "Returned from " + request.machine
-		}
-		// An attachment may have changed the inventory while the dashboard was closed.
-		view.stale = errors.New("refreshing after terminal session")
-	}
-	return ctx.Err()
-}
-
-func (view *dashboard) browse(ctx context.Context, screen tcell.Screen, client *probe.DashboardClient) (*openRequest, error) {
-	defer screen.Fini()
-	ctx, cancel := context.WithCancel(ctx)
-	results := make(chan inventoryResult)
-	events := make(chan tcell.Event)
-	refresh := make(chan struct{}, 1)
-	go pollInventory(ctx, client, refresh, results)
-	go screen.ChannelEvents(events, ctx.Done())
-	defer func() {
-		cancel()
-		for range events {
-		}
-		for range results {
-		}
-	}()
-
-	for {
-		rows := view.rows()
-		selected := view.selectRow(rows)
-		view.render(screen, rows, selected)
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case result, ok := <-results:
-			if !ok {
-				return nil, ctx.Err()
-			}
-			view.stale = result.err
-			if result.err == nil {
-				view.machines, view.loaded = result.machines, true
-			}
-		case event, ok := <-events:
-			if !ok {
-				return nil, ctx.Err()
-			}
-			switch event := event.(type) {
-			case *tcell.EventError:
-				return nil, fmt.Errorf("dashboard terminal: %s", event.Error())
-			case *tcell.EventResize:
-				screen.Sync()
-			case *tcell.EventKey:
-				if event.Key() == tcell.KeyCtrlC {
-					return nil, nil
-				}
-				request, done := view.handleKey(event, rows, selected, refresh)
-				if done {
-					return request, nil
-				}
-			}
-		}
-	}
-}
-
-func pollInventory(ctx context.Context, client *probe.DashboardClient, refresh <-chan struct{}, results chan<- inventoryResult) {
+func pollInventory(ctx context.Context, client workspaceClient, refresh <-chan struct{}, results chan<- inventoryResult) {
 	defer close(results)
 	for ctx.Err() == nil {
 		machines, err := client.Inventory(ctx)
@@ -264,10 +176,7 @@ func (view *dashboard) handleKey(key *tcell.EventKey, rows []row, selected int, 
 		case '/':
 			view.search = true
 		case 'r':
-			select {
-			case refresh <- struct{}{}:
-			default:
-			}
+			requestRefresh(refresh)
 		case 's':
 			if view.detailMachine == "" {
 				view.sortByName = !view.sortByName

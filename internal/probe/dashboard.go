@@ -5,7 +5,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"os"
 	"time"
 
 	"github.com/thepaulm/tentaicle/internal/auth"
@@ -26,7 +28,7 @@ type MachineSessions struct {
 	InventoryUnavailable bool
 }
 
-func OpenDashboard(flags *flag.FlagSet, args []string, logger *log.Logger) (*DashboardClient, error) {
+func OpenDashboard(flags *flag.FlagSet, args []string) (*DashboardClient, error) {
 	remote := addRemoteFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return nil, err
@@ -47,7 +49,7 @@ func OpenDashboard(flags *flag.FlagSet, args []string, logger *log.Logger) (*Das
 	}
 	return &DashboardClient{
 		options: registryOptions{origin: account.Origin, account: account, relay: remote.relay, terminal: true},
-		logger:  logger,
+		logger:  log.New(io.Discard, "", 0),
 	}, nil
 }
 
@@ -89,8 +91,18 @@ func (client *DashboardClient) Inventory(ctx context.Context) ([]MachineSessions
 	return inventory, nil
 }
 
-func (client *DashboardClient) OpenSession(ctx context.Context, machine string, start terminal.Start) error {
+func (client *DashboardClient) OpenSession(ctx context.Context, machine string, start terminal.Start, display terminal.Display) error {
 	options := client.options
+	start.Lang = os.Getenv("LANG")
 	options.machine, options.request = machine, start
+	options.terminalHandler = func(conn terminal.RemoteConnection, concurrent bool) error {
+		var dial terminal.Reconnect
+		if concurrent {
+			dial = func(recovery context.Context) (terminal.RemoteConnection, error) {
+				return redialTerminal(ctx, recovery, options, client.logger)
+			}
+		}
+		return terminal.RunDisplay(ctx, conn, dial, start, display)
+	}
 	return runRegistryOnce(ctx, options, client.logger, nil, nil)
 }

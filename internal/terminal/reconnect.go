@@ -35,6 +35,7 @@ type reconnectWire struct {
 	sendMu                         sync.Mutex
 	current                        RemoteConnection
 	dial                           Reconnect
+	recovering                     func(bool)
 	key                            string
 	size                           Size
 	pending                        [][]byte
@@ -47,14 +48,20 @@ type reconnectWire struct {
 }
 
 func ReconnectingClient(ctx context.Context, initial RemoteConnection, dial Reconnect, input, output *os.File, start Start) error {
+	return withReconnect(initial, dial, start, nil, func(wire Wire, start Start) error {
+		return ClientSession(ctx, wire, input, output, start)
+	})
+}
+
+func withReconnect(initial RemoteConnection, dial Reconnect, start Start, recovering func(bool), run func(Wire, Start) error) error {
 	start.Key = rand.Text()
-	wire := &reconnectWire{current: initial, dial: dial, key: start.Key, online: true, changed: make(chan struct{}), rendered: make(chan struct{})}
+	wire := &reconnectWire{current: initial, dial: dial, recovering: recovering, key: start.Key, online: true, changed: make(chan struct{}), rendered: make(chan struct{})}
 	defer func() {
 		if wire.current.Close != nil {
 			wire.current.Close()
 		}
 	}()
-	err := ClientSession(ctx, wire, input, output, start)
+	err := run(wire, start)
 	if errors.Is(err, errDetachedOffline) {
 		return nil
 	}
@@ -242,6 +249,10 @@ func (w *reconnectWire) outputRendered(ctx context.Context, offset uint64) error
 }
 
 func (w *reconnectWire) recover(ctx context.Context) error {
+	if w.recovering != nil {
+		w.recovering(true)
+		defer w.recovering(false)
+	}
 	w.mu.Lock()
 	w.online = false
 	previous := w.current

@@ -10,16 +10,14 @@ import (
 	"github.com/thepaulm/tentaicle/internal/probe"
 )
 
-func (view *dashboard) render(screen tcell.Screen, rows []row, selected int) {
-	width, height := screen.Size()
-	screen.Clear()
+func (view *dashboard) draw(screen tcell.Screen, width, height int, rows []row, selected int) {
 	base := tcell.StyleDefault
 	accent := base.Foreground(tcell.ColorTeal).Bold(true)
 	muted := base.Dim(true)
 	warning := base.Foreground(tcell.ColorYellow)
 	draw := func(y int, label string, style tcell.Style) {
 		if y >= 0 && y < height {
-			screen.PutStrStyled(0, y, safeText(label), style)
+			screen.PutStrStyled(0, y, clipText(safeText(label), width), style)
 		}
 	}
 	title := " TENTAICLE  /  REMOTES"
@@ -37,7 +35,6 @@ func (view *dashboard) render(screen tcell.Screen, rows []row, selected int) {
 	draw(0, title, accent)
 	if height < 7 || width < 20 {
 		draw(1, " Enlarge terminal · q to quit", muted)
-		screen.Show()
 		return
 	}
 
@@ -55,7 +52,7 @@ func (view *dashboard) render(screen tcell.Screen, rows []row, selected int) {
 	if selected >= view.offset+page {
 		view.offset = selected - page + 1
 	}
-	view.drawTable(screen, rows, selected, top, page)
+	view.drawTable(screen, width, rows, selected, top, page)
 
 	if len(rows) == 0 {
 		machine := view.detail()
@@ -101,11 +98,9 @@ func (view *dashboard) render(screen tcell.Screen, rows []row, selected int) {
 		draw(height-2, " "+status, warning)
 	}
 	draw(height-1, keys, muted)
-	screen.Show()
 }
 
-func (view *dashboard) drawTable(screen tcell.Screen, rows []row, selected, top, page int) {
-	width, _ := screen.Size()
+func (view *dashboard) drawTable(screen tcell.Screen, width int, rows []row, selected, top, page int) {
 	base := tcell.StyleDefault
 	header := base.Dim(true).Bold(true)
 	const nameX = 3
@@ -148,7 +143,7 @@ func (view *dashboard) drawTable(screen tcell.Screen, rows []row, selected, top,
 		}
 		if row.session != nil {
 			put(nameX, y, nameWidth, sessionLabel(row.session), style)
-			screen.PutStrStyled(stateX, y, row.session.State, style.Foreground(sessionColor(row.session.State)))
+			screen.PutStrStyled(stateX, y, clipText(row.session.State, width-stateX), style.Foreground(sessionColor(row.session.State)))
 			continue
 		}
 		put(nameX, y, nameWidth, row.machine.Name, style.Bold(true))

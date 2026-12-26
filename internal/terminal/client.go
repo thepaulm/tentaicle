@@ -46,12 +46,8 @@ func ClientSession(ctx context.Context, wire Wire, input, output *os.File, start
 		terminalType = "xterm-256color"
 	}
 	start.Size, start.Term, start.Lang = size, terminalType, os.Getenv("LANG")
-	kind, payload, err := request(ctx, wire, start)
-	if err != nil {
+	if err := startClient(ctx, wire, start); err != nil {
 		return err
-	}
-	if kind != frameReady || len(payload) != 0 {
-		return errors.New("expected terminal ready frame")
 	}
 	state, err := term.MakeRaw(inFD)
 	if err != nil {
@@ -76,9 +72,6 @@ func ClientSession(ctx context.Context, wire Wire, input, output *os.File, start
 	}()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	inputResult := make(chan error, 1)
-	inputDone := make(chan struct{})
-	go func() { defer close(inputDone); inputResult <- forwardInput(ctx, wire, inFD) }()
 	resizes := make(chan os.Signal, 1)
 	signal.Notify(resizes, syscall.SIGWINCH)
 	defer signal.Stop(resizes)
@@ -98,7 +91,31 @@ func ClientSession(ctx context.Context, wire Wire, input, output *os.File, start
 			}
 		}
 	}()
-	defer func() { cancel(); <-inputDone; <-resizeDone }()
+	defer func() { cancel(); <-resizeDone }()
+	return runClient(ctx, wire, func(ctx context.Context) error {
+		return forwardInput(ctx, wire, inFD)
+	}, func(ctx context.Context, data []byte) error {
+		return writeTerminal(ctx, outFD, data, modes.observe)
+	})
+}
+
+func startClient(ctx context.Context, wire Wire, start Start) error {
+	kind, payload, err := request(ctx, wire, start)
+	if err != nil {
+		return err
+	}
+	if kind != frameReady || len(payload) != 0 {
+		return errors.New("expected terminal ready frame")
+	}
+	return nil
+}
+
+func runClient(ctx context.Context, wire Wire, input func(context.Context) error, output func(context.Context, []byte) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	inputResult := make(chan error, 1)
+	inputDone := make(chan struct{})
+	go func() { defer close(inputDone); inputResult <- input(ctx) }()
+	defer func() { cancel(); <-inputDone }()
 	// The receive goroutine has a one-frame queue; cancel unblocks its wire read.
 	type received struct {
 		kind    byte
@@ -175,14 +192,14 @@ func ClientSession(ctx context.Context, wire Wire, input, output *os.File, start
 				if !ok || len(frame.payload) < counterSize {
 					return errors.New("invalid terminal output offset")
 				}
-				if err := writeTerminal(ctx, outFD, frame.payload[counterSize:], modes.observe); err != nil {
+				if err := output(ctx, frame.payload[counterSize:]); err != nil {
 					return err
 				}
 				if err := resilient.outputRendered(ctx, binary.BigEndian.Uint64(frame.payload)); err != nil {
 					return err
 				}
 			case frameOutput:
-				if err := writeTerminal(ctx, outFD, frame.payload, modes.observe); err != nil {
+				if err := output(ctx, frame.payload); err != nil {
 					return err
 				}
 			case frameExit:
@@ -266,12 +283,6 @@ func forwardInput(ctx context.Context, wire Wire, fd int) error {
 	buffer := make([]byte, 4096+maxInputSequence)
 	var keys terminalShortcuts
 	pending := 0
-	sendInput := func(data []byte) error {
-		if resilient, ok := wire.(*reconnectWire); ok && resilient.offline() {
-			return nil
-		}
-		return send(ctx, wire, frameInput, data)
-	}
 	for {
 		var timeout time.Duration
 		if pending != 0 {
@@ -279,7 +290,7 @@ func forwardInput(ctx context.Context, wire Wire, fd int) error {
 		}
 		err := poll(ctx, fd, unix.POLLIN, timeout)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			if err := sendInput(keys.literal(nil, buffer[:pending])); err != nil {
+			if err := sendClientInput(ctx, wire, keys.literal(nil, buffer[:pending])); err != nil {
 				return err
 			}
 			pending = 0
@@ -312,7 +323,7 @@ func forwardInput(ctx context.Context, wire Wire, fd int) error {
 				continue
 			}
 			if len(data) != 0 {
-				if err := sendInput(data); err != nil {
+				if err := sendClientInput(ctx, wire, data); err != nil {
 					return err
 				}
 				data = data[:0]
@@ -326,11 +337,18 @@ func forwardInput(ctx context.Context, wire Wire, fd int) error {
 		}
 		pending = copy(buffer, input)
 		if len(data) != 0 {
-			if err := sendInput(data); err != nil {
+			if err := sendClientInput(ctx, wire, data); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+func sendClientInput(ctx context.Context, wire Wire, data []byte) error {
+	if resilient, ok := wire.(*reconnectWire); ok && resilient.offline() {
+		return nil
+	}
+	return send(ctx, wire, frameInput, data)
 }
 
 func poll(ctx context.Context, fd int, events int16, timeout time.Duration) error {

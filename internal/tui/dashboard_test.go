@@ -38,7 +38,8 @@ func TestMachineTableAndSessionNavigation(t *testing.T) {
 	}
 	defer screen.Fini()
 	screen.SetSize(100, 12)
-	view.render(screen, rows, view.selectRow(rows))
+	view.draw(screen, 100, 12, rows, view.selectRow(rows))
+	screen.Show()
 
 	for y, want := range map[int]string{4: "1 attached / 1 detached", 5: "gamma-online", 6: "ago"} {
 		cells, width, _ := screen.GetContents()

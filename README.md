@@ -39,11 +39,27 @@ registry settings.
   reconnecting, and busy machines first, then online, unavailable, and offline
   machines. Machines within each state are sorted by name.
 - **n** creates a session on the selected machine. Enter a name or press
-  **Enter** for an unnamed session. Taking over an attached session requires
-  confirmation.
-- **/** filters by machine or session name, **r** refreshes, and **q** quits.
-- In the remote terminal, press **Ctrl-B**, release both keys, then press **d**
-  to detach and return to the dashboard. The remote session keeps running.
+  **Enter** to let the dashboard pick one. Taking over a session attached
+  elsewhere requires confirmation.
+- **/** filters by machine or session name, **r** refreshes, and **q** quits
+  from Home. Quitting asks before detaching any remaining connections.
+
+The **Connected** sidebar lists the sessions attached in this dashboard.
+Sessions keep receiving output while you browse Home or use another terminal.
+On narrow terminals, open the sidebar with its keyboard shortcut.
+
+Press **Ctrl-B**, release both keys, then press one of these keys.
+
+| Key | Action |
+| --- | --- |
+| **↑ / ↓** | Switch to the previous or next connected session |
+| **h** | Go Home and leave all sessions connected |
+| **s** | Focus the Connected list. Use **↑ / ↓** and **Enter** to open a session, or **Esc** to go back |
+| **d** | Detach the current session and go Home. Its remote shell keeps running |
+| **r** | Ask the remote terminal application to redraw |
+| **Ctrl-B** | Send a literal Ctrl-B to the remote |
+
+Use **Shift+Page Up / Page Down** in the terminal to scroll through recent output.
 
 From the extracted release archive, install the dashboard on the computer
 you connect from.

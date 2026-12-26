@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -17,8 +16,7 @@ import (
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	flags := flag.NewFlagSet("tentaicle-tui", flag.ContinueOnError)
-	logger := log.New(os.Stderr, "", 0)
-	err := run(ctx, flags, logger)
+	err := run(ctx, flags)
 	cancel()
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, err)
@@ -26,8 +24,8 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, flags *flag.FlagSet, logger *log.Logger) error {
-	client, err := probe.OpenDashboard(flags, os.Args[1:], logger)
+func run(ctx context.Context, flags *flag.FlagSet) error {
+	client, err := probe.OpenDashboard(flags, os.Args[1:])
 	if err != nil {
 		return err
 	}
