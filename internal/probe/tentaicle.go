@@ -100,11 +100,9 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	}
 	args = moveTakeoverFlag(command, args)
 	flags := flag.NewFlagSet("tentaicle "+command, flag.ContinueOnError)
-	origin := flags.String("registry", os.Getenv("TENTAICLE_REGISTRY_URL"), "HTTPS registry origin (saved after login/enrollment)")
-	stateDir := flags.String("state-dir", "", "private identity directory")
+	remote := addRemoteFlags(flags)
+	origin, stateDir, ca, relay := &remote.origin, &remote.stateDir, &remote.ca, &remote.relay
 	token := flags.String("token-file", os.Getenv("TENTAICLE_TOKEN_FILE"), "explicit test-mode credential file")
-	ca := flags.String("registry-ca", os.Getenv("TENTAICLE_REGISTRY_CA"), "optional registry CA PEM file")
-	relay := flags.Bool("relay-only", false, "require a TURN relay connection")
 	name := flags.String("name", "", "machine name or login device label")
 	program := flags.String("program", "", "program to run on this agent, e.g. /bin/bash")
 	runAgent := command == "agent run" || command == "agent start"
@@ -148,11 +146,7 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		if err != nil {
 			return err
 		}
-		if *origin == "" && !flagVisits(flags)["registry"] {
-			*origin = config.Registry
-		}
-		*relay, err = configBool(flags, "relay-only", "TENTAICLE_RELAY_ONLY", config.RelayOnly)
-		if err != nil {
+		if err := remote.applyConfig(flags, config); err != nil {
 			return err
 		}
 		if runAgent {

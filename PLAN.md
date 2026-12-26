@@ -21,7 +21,7 @@ require validation on the intended infrastructure.
 
 ### Executables and commands
 
-Maintain one Go module producing a `tentaicle` CLI/agent binary and a `tentaicle-server` coordinator binary. Keep authentication, signaling, transport, and terminal management in separate internal packages.
+Maintain one Go module producing a `tentaicle` CLI/agent binary, a `tentaicle-tui` remote dashboard, and a `tentaicle-server` coordinator binary. Keep authentication, signaling, transport, and terminal management in separate internal packages.
 
 Provide these commands:
 
@@ -29,6 +29,7 @@ Provide these commands:
 |---|---|
 | `tentaicle login` | Print a browser approval URL and code; save the resulting device credential |
 | `tentaicle logout` | Revoke this CLI credential and remove it locally |
+| `tentaicle-tui` | Browse live machine and session inventory, create sessions, and attach or detach interactively |
 | `tentaicle machines` | List owned machines, availability, and last-seen time |
 | `tentaicle connect [machine]` | Select a machine and existing session, or create a session |
 | `tentaicle sessions <machine>` | List that machine’s sessions |

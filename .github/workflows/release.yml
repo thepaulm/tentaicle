@@ -29,7 +29,7 @@ jobs:
           mkdir -p bin/github-release
           for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
             GOOS="${target%-*}" GOARCH="${target#*-}" ./scripts/build.sh "bin/$target"
-            tar -czf "bin/github-release/tentaicle-$target.tar.gz" -C "bin/$target" tentaicle
+            tar -czf "bin/github-release/tentaicle-$target.tar.gz" -C "bin/$target" tentaicle tentaicle-tui
           done
       - name: Include signed Android APK
         shell: bash
@@ -69,7 +69,7 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           assets=(tentaicle-*.tar.gz SHA256SUMS)
-          notes='Download the archive for your operating system and CPU. The `tentaicle` executable runs both the client and the remote agent. Verify your download against `SHA256SUMS`.'
+          notes='Download the archive for your operating system and CPU. The `tentaicle` executable runs both the client and the remote agent. The `tentaicle-tui` executable opens the remote dashboard. Verify your download against `SHA256SUMS`.'
           if [[ -f tentaicle-android.apk ]]; then
             assets+=(tentaicle-android.apk)
             notes+=" The Android APK is available for sideloading."

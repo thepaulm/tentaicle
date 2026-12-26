@@ -25,6 +25,36 @@ awk -v archive="$archive" '$2 == archive' SHA256SUMS | shasum -a 256 -c &&
 Make sure `$HOME/.local/bin` is on your `PATH`. Install `tentaicle` on both
 the computer you connect from and each remote.
 
+## Remote dashboard
+
+Run `tentaicle-tui` after `tentaicle login` to see all enrolled machines and
+their sessions. The opening table shows one row per machine with a color-coded
+state, session summary, and last-seen time when the terminal is wide enough.
+The dashboard refreshes automatically and uses the CLI's saved login and
+registry settings.
+
+- **↑/↓** move between rows. **Enter** opens a machine's session list or
+  attaches to the selected session. **Esc** returns to the machine list.
+- **s** toggles sorting by state or name. State sort puts connected,
+  reconnecting, and busy machines first, then online, unavailable, and offline
+  machines. Machines within each state are sorted by name.
+- **n** creates a session on the selected machine. Enter a name or press
+  **Enter** for an unnamed session. Taking over an attached session requires
+  confirmation.
+- **/** filters by machine or session name, **r** refreshes, and **q** quits.
+- In the remote terminal, press **Ctrl-B**, release both keys, then press **d**
+  to detach and return to the dashboard. The remote session keeps running.
+
+From the extracted release archive, install the dashboard on the computer
+you connect from.
+
+```sh
+install -m 0755 tentaicle-tui "$HOME/.local/bin/tentaicle-tui"
+```
+
+To build locally, run `./scripts/build.sh` and then `./bin/tentaicle-tui`.
+Use `tentaicle-tui --help` for registry, state directory, CA, and relay settings.
+
 ## Mobile app
 
 The Flutter app for Android and iOS signs in through your Tentaicle registry,

@@ -110,6 +110,43 @@ func runRegistry(ctx context.Context, options registryOptions, logger *log.Logge
 	}
 }
 
+func dialRegistry(ctx context.Context, options registryOptions) (*websocket.Conn, registry.Message, error) {
+	var ws *websocket.Conn
+	var ready registry.Message
+	var err error
+	if options.account != nil {
+		var access string
+		access, err = options.account.Access(ctx)
+		if errors.Is(err, auth.ErrDenied) {
+			return nil, ready, registry.ErrUnauthorized
+		}
+		if err == nil {
+			ws, ready, err = registry.DialAccess(ctx, options.origin, access, options.account.HTTP)
+		}
+	} else {
+		ws, ready, err = registry.Dial(ctx, options.origin, options.tokenFile, options.caFile)
+	}
+	if err != nil {
+		return nil, ready, err
+	}
+	if options.account != nil && (len(ready.Keys) == 0 || ready.Identity == "" || ready.User == "") {
+		ws.CloseNow()
+		return nil, ready, errors.New("registry did not provide authenticated identity and signing keys")
+	}
+	if options.account != nil {
+		saved, err := auth.LoadState(options.account.Dir, options.account.Role)
+		if err != nil {
+			ws.CloseNow()
+			return nil, ready, err
+		}
+		if saved.ID != ready.Identity || saved.User != ready.User {
+			ws.CloseNow()
+			return nil, ready, errors.New("registry identity does not match saved enrollment")
+		}
+	}
+	return ws, ready, nil
+}
+
 func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.Logger, host *terminal.Host, onRegistered func()) error {
 	modes := 0
 	if options.register != "" {
@@ -132,37 +169,11 @@ func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.L
 			return err
 		}
 	}
-	var ws *websocket.Conn
-	var ready registry.Message
-	var err error
-	if options.account != nil {
-		var access string
-		access, err = options.account.Access(ctx)
-		if errors.Is(err, auth.ErrDenied) {
-			return registry.ErrUnauthorized
-		}
-		if err == nil {
-			ws, ready, err = registry.DialAccess(ctx, options.origin, access, options.account.HTTP)
-		}
-	} else {
-		ws, ready, err = registry.Dial(ctx, options.origin, options.tokenFile, options.caFile)
-	}
+	ws, ready, err := dialRegistry(ctx, options)
 	if err != nil {
 		return err
 	}
 	defer ws.CloseNow()
-	if options.account != nil && (len(ready.Keys) == 0 || ready.Identity == "" || ready.User == "") {
-		return errors.New("registry did not provide authenticated identity and signing keys")
-	}
-	if options.account != nil {
-		saved, err := auth.LoadState(options.account.Dir, options.account.Role)
-		if err != nil {
-			return err
-		}
-		if saved.ID != ready.Identity || saved.User != ready.User {
-			return errors.New("registry identity does not match saved enrollment")
-		}
-	}
 	if options.register != "" && ready.Machine != options.register {
 		return errors.New("agent credential is not assigned to the requested machine")
 	}
@@ -172,15 +183,9 @@ func runRegistryOnce(ctx context.Context, options registryOptions, logger *log.L
 	if options.machines {
 		listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if err := writeSignal(listCtx, ws, registry.Message{Type: "list", RequestID: "list"}); err != nil {
-			return err
-		}
-		message, err := readSignal(listCtx, ws)
+		message, err := queryRegistry(listCtx, ws, "list", "machines", "")
 		if err != nil {
 			return err
-		}
-		if message.Type != "machines" {
-			return errors.New("expected machine inventory")
 		}
 		if options.machineResult != nil {
 			*options.machineResult = message.Machines
@@ -585,6 +590,21 @@ func serveOffers(ctx context.Context, ws *websocket.Conn, ready registry.Message
 			return errors.New("unexpected registry message")
 		}
 	}
+}
+
+// queryRegistry uses a socket with no other requests in flight.
+func queryRegistry(ctx context.Context, ws *websocket.Conn, action, response, machine string) (registry.Message, error) {
+	if err := writeSignal(ctx, ws, registry.Message{Type: action, RequestID: action, Machine: machine}); err != nil {
+		return registry.Message{}, err
+	}
+	message, err := readSignal(ctx, ws)
+	if err != nil {
+		return message, err
+	}
+	if message.Type != response || message.RequestID != action || message.Machine != machine {
+		return message, fmt.Errorf("unexpected registry response to %s", action)
+	}
+	return message, nil
 }
 
 func writeSignal(ctx context.Context, ws *websocket.Conn, message registry.Message) error {

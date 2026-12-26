@@ -55,3 +55,29 @@ func flagVisits(flags *flag.FlagSet) map[string]bool {
 	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	return set
 }
+
+type remoteFlags struct {
+	origin, stateDir, ca string
+	relay                bool
+}
+
+func addRemoteFlags(flags *flag.FlagSet) *remoteFlags {
+	var options remoteFlags
+	flags.StringVar(&options.origin, "registry", os.Getenv("TENTAICLE_REGISTRY_URL"), "HTTPS registry origin (saved after login/enrollment)")
+	flags.StringVar(&options.stateDir, "state-dir", "", "private identity directory")
+	flags.StringVar(&options.ca, "registry-ca", os.Getenv("TENTAICLE_REGISTRY_CA"), "optional registry CA PEM file")
+	flags.BoolVar(&options.relay, "relay-only", false, "require a TURN relay connection")
+	return &options
+}
+
+func (options *remoteFlags) applyConfig(flags *flag.FlagSet, config userConfig) error {
+	if options.origin == "" && !flagVisits(flags)["registry"] {
+		options.origin = config.Registry
+	}
+	relay, err := configBool(flags, "relay-only", "TENTAICLE_RELAY_ONLY", config.RelayOnly)
+	if err != nil {
+		return err
+	}
+	options.relay = relay
+	return nil
+}
