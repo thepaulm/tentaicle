@@ -106,3 +106,11 @@ func (client *DashboardClient) OpenSession(ctx context.Context, machine string, 
 	}
 	return runRegistryOnce(ctx, options, client.logger, nil, nil)
 }
+
+// TerminateSession uses the same authenticated request as tentaicle terminate.
+func (client *DashboardClient) TerminateSession(ctx context.Context, machine, sessionID string) error {
+	options := client.options
+	options.machine = machine
+	options.request = terminal.Start{Action: "terminate", Target: sessionID}
+	return runRegistryOnce(ctx, options, client.logger, nil, nil)
+}

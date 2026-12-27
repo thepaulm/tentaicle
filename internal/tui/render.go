@@ -25,7 +25,7 @@ func (view *dashboard) draw(screen tcell.Screen, width, height int, rows []row, 
 	filter := " /  Search machines and sessions"
 	if view.detailMachine != "" {
 		title = " REMOTES  /  " + view.detailMachine
-		keys = " ↑↓ Move   Enter Attach   n New   Esc Back   / Filter   q Quit"
+		keys = " ↑↓ Move   Enter Attach   x End   n New   Esc Back   / Filter   q Quit"
 		filter = " /  Search sessions"
 	} else if view.sortByName {
 		title += "   ·   Sort: Name"

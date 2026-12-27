@@ -31,6 +31,11 @@ func (work *workspace) draw(screen tcell.Screen) {
 	accent := style.Foreground(tcell.ColorTeal).Bold(true)
 	screen.Clear()
 	screen.HideCursor()
+	if work.endPrompt != nil {
+		work.drawEndPrompt(screen, width, height)
+		screen.Show()
+		return
+	}
 	draw := func(y int, label string, style tcell.Style) {
 		if y >= 0 && y < height {
 			screen.PutStrStyled(0, y, clipText(safeText(label), body), style)
@@ -76,6 +81,7 @@ func (work *workspace) drawSidebar(screen tcell.Screen, x, width, height int) {
 	style := tcell.StyleDefault
 	accent := style.Foreground(tcell.ColorTeal).Bold(true)
 	muted := style.Dim(true)
+	showNotice := x == 0 && work.home.notice != ""
 	if x > 0 {
 		for y := range height {
 			screen.PutStrStyled(x, y, "│", muted)
@@ -90,6 +96,13 @@ func (work *workspace) drawSidebar(screen tcell.Screen, x, width, height int) {
 	}
 	draw(0, fmt.Sprintf(" CONNECTED (%d)", len(work.sessions)), accent)
 	page := max(0, (height-2)/2)
+	if work.focus != nil {
+		footer := 3
+		if showNotice {
+			footer++
+		}
+		page = max(0, (height-footer)/2)
+	}
 	selected := slices.Index(work.sessions, work.focus)
 	if work.focus == nil {
 		selected = slices.Index(work.sessions, work.recent)
@@ -135,6 +148,10 @@ func (work *workspace) drawSidebar(screen tcell.Screen, x, width, height int) {
 	}
 	if work.focus != nil {
 		draw(height-1, " Enter Open · Esc Back", muted)
+		draw(height-2, " x End session", muted)
+		if showNotice {
+			draw(height-3, " "+work.home.notice, style)
+		}
 	} else {
 		draw(height-1, " Ctrl+B s  Select", muted)
 	}

@@ -41,6 +41,9 @@ registry settings.
 - **n** creates a session on the selected machine. Enter a name or press
   **Enter** to let the dashboard pick one. Taking over a session attached
   elsewhere requires confirmation.
+- **x** or **Delete** opens a confirmation to end the selected session and its
+  jobs. Press **y** to confirm or **Esc** to cancel. This also works when the
+  Connected sidebar has focus.
 - **/** filters by machine or session name, **r** refreshes, and **q** quits
   from Home. Quitting asks before detaching any remaining connections.
 

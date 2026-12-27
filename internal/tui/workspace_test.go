@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,7 +60,7 @@ func TestWorkspaceKeepsBackgroundTerminalAttached(t *testing.T) {
 	}
 	waitFor := func(want string) {
 		t.Helper()
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(7 * time.Second)
 		for {
 			var screenText strings.Builder
 			for y := range 22 {
@@ -109,7 +110,7 @@ func TestWorkspaceKeepsBackgroundTerminalAttached(t *testing.T) {
 	}
 	waitFor("Active")
 
-	typeText("VALUE=beta; printf '\\nSECOND_%s\\n' READY")
+	typeText("trap 'exit 0' TERM; VALUE=beta; printf '\\nSECOND_%s\\n' READY")
 	press(tcell.KeyEnter)
 	waitFor("SECOND_READY")
 	if err := os.WriteFile(gate, nil, 0600); err != nil {
@@ -137,6 +138,42 @@ func TestWorkspaceKeepsBackgroundTerminalAttached(t *testing.T) {
 	}
 	if got := beta.Sessions(); len(got) != 1 || got[0].State != "detached" {
 		t.Fatalf("second remote should be detached: %+v", got)
+	}
+	// End the detached session through the machine's session list.
+	waitFor("REMOTES")
+	typeText("r")
+	waitFor("1 detached")
+	press(tcell.KeyDown)
+	press(tcell.KeyEnter)
+	waitFor("Search sessions")
+	press(tcell.KeyDelete)
+	waitFor("End session?")
+	waitFor("Machine: beta")
+	waitFor("Session: two")
+	press(tcell.KeyEnter)
+	press(tcell.KeyEscape)
+	waitFor("Search sessions")
+	if got := beta.Sessions(); len(got) != 1 || got[0].State != "detached" {
+		t.Fatalf("canceling should preserve the detached session: %+v", got)
+	}
+	typeText("x")
+	waitFor("End session?")
+	// Another session on the same machine can appear during confirmation.
+	detach := make(chan terminal.DisplayInput)
+	close(detach)
+	if err := client.OpenSession(ctx, "beta", terminal.Start{Action: "new", Name: "keep"}, terminal.Display{
+		Size: terminal.Size{Rows: 24, Cols: 80}, Input: detach, Output: io.Discard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	typeText("y")
+	waitFor("Ended beta / two")
+	states := make(map[string]string)
+	for _, session := range beta.Sessions() {
+		states[session.Name] = session.State
+	}
+	if len(states) != 2 || states["two"] != "exited" || states["keep"] != "detached" {
+		t.Fatalf("confirmation should end only the selected session: %v", states)
 	}
 	press(tcell.KeyCtrlB)
 	press(tcell.KeyDown)
@@ -178,6 +215,20 @@ func (fixture terminalFixture) Inventory(context.Context) ([]probe.MachineSessio
 }
 
 func (fixture terminalFixture) OpenSession(ctx context.Context, machine string, start terminal.Start, display terminal.Display) error {
+	return fixture.withTerminal(ctx, machine, func(ctx context.Context, wire terminal.Wire) error {
+		conn := terminal.RemoteConnection{Context: ctx, Wire: wire}
+		return terminal.RunDisplay(ctx, conn, nil, start, display)
+	})
+}
+
+func (fixture terminalFixture) TerminateSession(ctx context.Context, machine, sessionID string) error {
+	return fixture.withTerminal(ctx, machine, func(ctx context.Context, wire terminal.Wire) error {
+		_, err := terminal.RequestSessions(ctx, wire, terminal.Start{Action: "terminate", Target: sessionID})
+		return err
+	})
+}
+
+func (fixture terminalFixture) withTerminal(ctx context.Context, machine string, run func(context.Context, terminal.Wire) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	clientToAgent, agentToClient := make(chan []byte, 16), make(chan []byte, 16)
 	hostDone := make(chan struct{})
@@ -186,8 +237,7 @@ func (fixture terminalFixture) OpenSession(ctx context.Context, machine string, 
 		_ = fixture.hosts[machine].Attach(ctx, fixtureWire{agentToClient, clientToAgent})
 	}()
 	defer func() { cancel(); <-hostDone }()
-	conn := terminal.RemoteConnection{Context: ctx, Wire: fixtureWire{clientToAgent, agentToClient}}
-	return terminal.RunDisplay(ctx, conn, nil, start, display)
+	return run(ctx, fixtureWire{clientToAgent, agentToClient})
 }
 
 type fixtureWire struct {

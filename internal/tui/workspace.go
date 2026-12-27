@@ -32,12 +32,15 @@ type workspace struct {
 	prefix     bool
 	paste      pastedText
 	quitPrompt bool
+	endPrompt  *endRequest
+	ending     *endRequest
 	results    chan sessionResult
 }
 
 type workspaceClient interface {
 	Inventory(context.Context) ([]probe.MachineSessions, error)
 	OpenSession(context.Context, string, terminal.Start, terminal.Display) error
+	TerminateSession(context.Context, string, string) error
 }
 
 func Run(ctx context.Context, client *probe.DashboardClient) error {
@@ -62,10 +65,14 @@ func (work *workspace) run(ctx context.Context, screen tcell.Screen, client work
 	inventory := make(chan inventoryResult)
 	events := make(chan tcell.Event)
 	refresh := make(chan struct{}, 1)
+	var endResult chan error
 	go pollInventory(ctx, client, refresh, inventory)
 	go screen.ChannelEvents(events, ctx.Done())
 	defer func() {
 		cancel()
+		if endResult != nil {
+			<-endResult
+		}
 		for range events {
 		}
 		for range inventory {
@@ -92,6 +99,16 @@ func (work *workspace) run(ctx context.Context, screen tcell.Screen, client work
 			if result.err == nil {
 				work.home.machines, work.home.loaded = result.machines, true
 			}
+		case err := <-endResult:
+			target := work.ending
+			work.ending, endResult = nil, nil
+			label := target.machine + " / " + target.label
+			if err != nil {
+				work.home.notice = "Could not confirm end of " + label + ": " + err.Error()
+			} else {
+				work.home.notice = "Ended " + label
+			}
+			requestRefresh(refresh)
 		case result := <-work.results:
 			work.remove(result)
 			requestRefresh(refresh)
@@ -126,6 +143,25 @@ func (work *workspace) run(ctx context.Context, screen tcell.Screen, client work
 			case *tcell.EventKey:
 				if work.paste.active {
 					work.paste.add(event)
+					continue
+				}
+				if target := work.endPrompt; target != nil {
+					switch {
+					case event.Key() == tcell.KeyEscape || event.Key() == tcell.KeyRune && event.Rune() == 'n':
+						work.endPrompt = nil
+					case event.Key() == tcell.KeyRune && event.Rune() == 'y' && event.Modifiers() == 0:
+						width, height := screen.Size()
+						if target.confirmation(width, height) != nil {
+							work.ending, work.endPrompt = target, nil
+							work.home.notice = "Ending " + target.machine + " / " + target.label + "…"
+							result := make(chan error, 1)
+							endResult = result
+							go func() {
+								result <- client.TerminateSession(ctx, target.machine, target.id)
+							}()
+						}
+					}
+					work.draw(screen)
 					continue
 				}
 				request, quit := work.handleKey(event, refresh)
@@ -294,7 +330,7 @@ func (work *workspace) handlePaste(event *tcell.EventPaste) {
 	if event.Start() {
 		work.prefix = false
 		work.paste = pastedText{active: true}
-		if work.focus == nil && work.active != nil && work.active.ready.Load() && !work.active.detaching {
+		if work.endPrompt == nil && work.focus == nil && work.active != nil && work.active.ready.Load() && !work.active.detaching {
 			work.paste.target = work.active
 		}
 		return
@@ -329,6 +365,11 @@ func (work *workspace) handleKey(key *tcell.EventKey, refresh chan<- struct{}) (
 		return nil, false
 	}
 	if work.focus != nil {
+		if endKey(key) {
+			work.promptEndConnected(work.focus)
+			requestRefresh(refresh)
+			return nil, false
+		}
 		switch key.Key() {
 		case tcell.KeyUp:
 			work.focus = work.switchSession(work.focus, -1)
@@ -351,6 +392,10 @@ func (work *workspace) handleKey(key *tcell.EventKey, refresh chan<- struct{}) (
 	}
 	rows := work.home.rows()
 	selected := work.home.selectRow(rows)
+	if endKey(key) && work.home.prompt == nil && !work.home.search && len(rows) != 0 && rows[selected].session != nil {
+		work.promptEnd(rows[selected].machine.Name, rows[selected].session)
+		return nil, false
+	}
 	if key.Key() == tcell.KeyEnter && work.home.prompt == nil && !work.home.search && len(rows) != 0 {
 		if session := work.existing(rows[selected]); session != nil {
 			if session.detaching {
