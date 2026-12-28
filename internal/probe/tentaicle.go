@@ -365,11 +365,10 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 				fmt.Printf("%s\t%s\t%t\n", d.ID, d.Name, d.Revoked)
 			}
 			return nil
-		case "device revoke", "machine revoke":
+		case "machine revoke":
+			return client.RevokeMachine(ctx, flags.Arg(0), "")
+		case "device revoke":
 			request := map[string]string{"kind": "client", "id": flags.Arg(0)}
-			if command == "machine revoke" {
-				request = map[string]string{"kind": "agent", "name": flags.Arg(0)}
-			}
 			return client.Authenticated(ctx, http.MethodPost, "/v1/auth/revoke", request, nil)
 		case "doctor":
 			return doctor(ctx, options, flags.Arg(0), logger)

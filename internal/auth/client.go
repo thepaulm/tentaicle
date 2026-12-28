@@ -403,6 +403,17 @@ func (c *Client) Authenticated(ctx context.Context, method, path string, in, out
 	return c.Request(ctx, method, path, access, in, out)
 }
 
+// RevokeMachine disables an enrollment by ID when available, or by its name.
+func (c *Client) RevokeMachine(ctx context.Context, name, id string) error {
+	request := map[string]string{"kind": "agent"}
+	if id != "" {
+		request["id"] = id
+	} else {
+		request["name"] = name
+	}
+	return c.Authenticated(ctx, http.MethodPost, "/v1/auth/revoke", request, nil)
+}
+
 // SignedInEmail returns the email attached to the verified registry account.
 func (c *Client) SignedInEmail(ctx context.Context) (string, error) {
 	var reply struct {

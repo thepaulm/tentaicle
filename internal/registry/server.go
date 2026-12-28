@@ -378,7 +378,7 @@ func (s *Server) handle(p *peer, m Message) {
 				continue
 			}
 			agent := s.agents[machineKey(credential.User, credential.Machine)]
-			machine := Machine{Name: credential.Machine, Online: agent != nil, Busy: s.busy(agent), LastSeen: credential.LastSeen}
+			machine := Machine{ID: credential.ID, Name: credential.Machine, Online: agent != nil, Busy: s.busy(agent), LastSeen: credential.LastSeen}
 			if agent != nil {
 				machine.Mode = agent.mode
 			}

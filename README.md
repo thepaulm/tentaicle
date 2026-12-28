@@ -44,6 +44,9 @@ registry settings.
 - **x** or **Delete** opens a confirmation to end the selected session and its
   jobs. Press **y** to confirm or **Esc** to cancel. This also works when the
   Connected sidebar has focus.
+- On the machine list, select an offline machine and press **x** or **Delete**,
+  then **y** to revoke its enrollment and remove it from the list. If it returns,
+  re-enroll it on that machine before starting the agent again.
 - **/** filters by machine or session name, **r** refreshes, and **q** quits
   from Home. Quitting asks before detaching any remaining connections.
 

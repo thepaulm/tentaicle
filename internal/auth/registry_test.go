@@ -23,6 +23,8 @@ func TestApprovedRegistryOwnershipGrantsAndImmediateRevocation(t *testing.T) {
 	agent, key := approvedAgent(t, f, alice, "office")
 	approvedAgent(t, f, bob, "private")
 	agentToken := agentAccess(t, f, agent.Agent, key)
+	retired, retiredKey := approvedAgent(t, f, alice, "retired")
+	retiredToken := agentAccess(t, f, retired.Agent, retiredKey)
 	coordinator, err := registry.NewAuthenticated(f.ctx, nil, f.s)
 	if err != nil {
 		t.Fatal(err)
@@ -62,8 +64,11 @@ func TestApprovedRegistryOwnershipGrantsAndImmediateRevocation(t *testing.T) {
 	}
 	write(clientWS, registry.Message{Type: "list"})
 	list := read(clientWS)
-	if len(list.Machines) != 1 || list.Machines[0].Name != "office" {
-		t.Fatal("inventory leaked another user's machine")
+	if len(list.Machines) != 2 || list.Machines[0].Name != "office" || list.Machines[1].Name != "retired" {
+		t.Fatalf("unexpected machine inventory: %+v", list.Machines)
+	}
+	if list.Machines[1].Online || list.Machines[1].ID != retired.Agent {
+		t.Fatal("offline enrollment is missing its identity")
 	}
 	write(agentWS, registry.Message{Type: "list"})
 	if read(agentWS).Code != "forbidden" {
@@ -94,6 +99,26 @@ func TestApprovedRegistryOwnershipGrantsAndImmediateRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer api.Close()
+	revokeAgent := map[string]string{"kind": "agent", "id": list.Machines[1].ID}
+	if err := api.Request(f.ctx, http.MethodPost, "/v1/auth/revoke", otherClient.Access, revokeAgent, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Authenticate(f.ctx, retiredToken.Access); err != nil {
+		t.Fatal("another account revoked the agent")
+	}
+	if err := api.Request(f.ctx, http.MethodPost, "/v1/auth/revoke", client.Access, revokeAgent, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ws, _, err := registry.DialAccess(f.ctx, server.URL, retiredToken.Access, server.Client()); !errors.Is(err, registry.ErrUnauthorized) {
+		if ws != nil {
+			ws.CloseNow()
+		}
+		t.Fatal("removed agent could still reconnect")
+	}
+	write(clientWS, registry.Message{Type: "list"})
+	if list := read(clientWS); len(list.Machines) != 1 || list.Machines[0].ID != agent.Agent || !list.Machines[0].Online {
+		t.Fatalf("revoking the offline enrollment changed other machines: %+v", list.Machines)
+	}
 	if err := api.Request(f.ctx, http.MethodPost, "/v1/auth/revoke", otherClient.Access, map[string]string{"kind": "client", "id": client.Device}, nil); err != nil {
 		t.Fatal(err)
 	}

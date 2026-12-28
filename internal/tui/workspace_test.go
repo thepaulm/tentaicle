@@ -228,6 +228,10 @@ func (fixture terminalFixture) TerminateSession(ctx context.Context, machine, se
 	})
 }
 
+func (fixture terminalFixture) RemoveOfflineMachine(context.Context, registry.Machine) error {
+	return errors.New("fixture machine is online")
+}
+
 func (fixture terminalFixture) withTerminal(ctx context.Context, machine string, run func(context.Context, terminal.Wire) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	clientToAgent, agentToClient := make(chan []byte, 16), make(chan []byte, 16)

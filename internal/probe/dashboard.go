@@ -10,6 +10,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/thepaulm/tentaicle/internal/auth"
 	"github.com/thepaulm/tentaicle/internal/registry"
 	"github.com/thepaulm/tentaicle/internal/terminal"
@@ -55,18 +57,27 @@ func OpenDashboard(flags *flag.FlagSet, args []string) (*DashboardClient, error)
 
 func (client *DashboardClient) Close() { client.options.account.Close() }
 
-// Inventory reads presence and session metadata on a single authenticated socket.
-func (client *DashboardClient) Inventory(ctx context.Context) ([]MachineSessions, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+func (client *DashboardClient) inventoryConnection(ctx context.Context) (*websocket.Conn, error) {
 	ws, ready, err := dialRegistry(ctx, client.options)
 	if err != nil {
 		return nil, err
 	}
-	defer ws.CloseNow()
 	if ready.Machine != "" {
+		ws.CloseNow()
 		return nil, errors.New("dashboard requires a client credential")
 	}
+	return ws, nil
+}
+
+// Inventory reads presence and session metadata on a single authenticated socket.
+func (client *DashboardClient) Inventory(ctx context.Context) ([]MachineSessions, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ws, err := client.inventoryConnection(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer ws.CloseNow()
 	list, err := queryRegistry(ctx, ws, "list", "machines", "")
 	if err != nil {
 		return nil, err
@@ -113,4 +124,32 @@ func (client *DashboardClient) TerminateSession(ctx context.Context, machine, se
 	options.machine = machine
 	options.request = terminal.Start{Action: "terminate", Target: sessionID}
 	return runRegistryOnce(ctx, options, client.logger, nil, nil)
+}
+
+// RemoveOfflineMachine rechecks the selected enrollment before revoking it.
+func (client *DashboardClient) RemoveOfflineMachine(ctx context.Context, selected registry.Machine) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ws, err := client.inventoryConnection(ctx)
+	if err != nil {
+		return err
+	}
+	defer ws.CloseNow()
+	list, err := queryRegistry(ctx, ws, "list", "machines", "")
+	if err != nil {
+		return err
+	}
+	for _, machine := range list.Machines {
+		if machine.Name != selected.Name {
+			continue
+		}
+		if machine.Online {
+			return fmt.Errorf("%s is back online", machine.Name)
+		}
+		if selected.ID != "" && selected.ID != machine.ID || selected.LastSeen != machine.LastSeen {
+			return fmt.Errorf("%s changed since it was selected; review the refreshed list", machine.Name)
+		}
+		return client.options.account.RevokeMachine(ctx, machine.Name, machine.ID)
+	}
+	return fmt.Errorf("%s is already gone from the registry", selected.Name)
 }

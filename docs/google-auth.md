@@ -308,7 +308,12 @@ agent, connection ID, action, and the client's actual DTLS certificate fingerpri
 The grant must be presented before terminal-start frames. Signed leases renew
 every 30 seconds and expire after at most 90 seconds without renewal. Expiry or
 client revocation detaches the client while the agent keeps its shell running.
-Machine revocation stops that agent's registry access.
+Machine revocation stops that agent's registry access. If an offline machine
+was removed from the dashboard, its agent reports a rejected enrollment when
+it tries to reconnect. On the remote machine, run
+`tentaicle agent enroll --name office-pc --replace`, complete approval, and
+then run `tentaicle agent start --name office-pc`. Background agents report
+enrollment errors in `agent.log`.
 
 There are at most 64 active clients and 128 enrolled machines per user, 512 pending
 approval transactions, and 128 simultaneous signaling sockets. Public bootstrap

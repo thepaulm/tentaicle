@@ -32,6 +32,9 @@ func (view *dashboard) draw(screen tcell.Screen, width, height int, rows []row, 
 	} else {
 		title += "   ·   Sort: State"
 	}
+	if view.detailMachine == "" && len(rows) > 0 && !rows[selected].machine.Online {
+		keys = " ↑↓ Move   x Remove   s Sort   / Filter   q Quit"
+	}
 	draw(0, title, accent)
 	if height < 7 || width < 20 {
 		draw(1, " Enlarge terminal · q to quit", muted)

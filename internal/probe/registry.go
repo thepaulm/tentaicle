@@ -82,7 +82,13 @@ func runRegistry(ctx context.Context, options registryOptions, logger *log.Logge
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(err, registry.ErrUnauthorized) || !registered && options.account == nil {
+		if errors.Is(err, registry.ErrUnauthorized) {
+			if options.account != nil {
+				return fmt.Errorf("registry rejected enrollment for %q. If the machine was removed or replaced, re-enroll it with tentaicle agent enroll --name %s --replace: %w", options.register, options.register, err)
+			}
+			return err
+		}
+		if !registered && options.account == nil {
 			return err
 		}
 		var exit *terminal.ExitError

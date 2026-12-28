@@ -11,6 +11,7 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/thepaulm/tentaicle/internal/probe"
+	"github.com/thepaulm/tentaicle/internal/registry"
 	"github.com/thepaulm/tentaicle/internal/terminal"
 	"golang.org/x/term"
 )
@@ -41,6 +42,7 @@ type workspaceClient interface {
 	Inventory(context.Context) ([]probe.MachineSessions, error)
 	OpenSession(context.Context, string, terminal.Start, terminal.Display) error
 	TerminateSession(context.Context, string, string) error
+	RemoveOfflineMachine(context.Context, registry.Machine) error
 }
 
 func Run(ctx context.Context, client *probe.DashboardClient) error {
@@ -102,12 +104,7 @@ func (work *workspace) run(ctx context.Context, screen tcell.Screen, client work
 		case err := <-endResult:
 			target := work.ending
 			work.ending, endResult = nil, nil
-			label := target.machine + " / " + target.label
-			if err != nil {
-				work.home.notice = "Could not confirm end of " + label + ": " + err.Error()
-			} else {
-				work.home.notice = "Ended " + label
-			}
+			work.home.notice = target.outcome(err)
 			requestRefresh(refresh)
 		case result := <-work.results:
 			work.remove(result)
@@ -153,11 +150,15 @@ func (work *workspace) run(ctx context.Context, screen tcell.Screen, client work
 						width, height := screen.Size()
 						if target.confirmation(width, height) != nil {
 							work.ending, work.endPrompt = target, nil
-							work.home.notice = "Ending " + target.machine + " / " + target.label + "…"
+							if target.offline != nil {
+								work.home.notice = "Removing " + target.machine + "…"
+							} else {
+								work.home.notice = "Ending " + target.machine + " / " + target.label + "…"
+							}
 							result := make(chan error, 1)
 							endResult = result
 							go func() {
-								result <- client.TerminateSession(ctx, target.machine, target.id)
+								result <- target.run(ctx, client)
 							}()
 						}
 					}
@@ -392,8 +393,13 @@ func (work *workspace) handleKey(key *tcell.EventKey, refresh chan<- struct{}) (
 	}
 	rows := work.home.rows()
 	selected := work.home.selectRow(rows)
-	if endKey(key) && work.home.prompt == nil && !work.home.search && len(rows) != 0 && rows[selected].session != nil {
-		work.promptEnd(rows[selected].machine.Name, rows[selected].session)
+	if endKey(key) && work.home.prompt == nil && !work.home.search && len(rows) != 0 {
+		row := rows[selected]
+		if row.session != nil {
+			work.promptEnd(row.machine.Name, row.session)
+		} else {
+			work.promptRemoveMachine(row.machine.Machine)
+		}
 		return nil, false
 	}
 	if key.Key() == tcell.KeyEnter && work.home.prompt == nil && !work.home.search && len(rows) != 0 {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"github.com/gdamore/tcell/v2"
 	"github.com/thepaulm/tentaicle/internal/registry"
 )
@@ -9,6 +10,7 @@ type endRequest struct {
 	machine string
 	id      string
 	label   string
+	offline *registry.Machine
 }
 
 func endKey(key *tcell.EventKey) bool {
@@ -18,7 +20,7 @@ func endKey(key *tcell.EventKey) bool {
 func (work *workspace) promptEnd(machine string, session *registry.SessionSummary) {
 	switch {
 	case work.ending != nil:
-		work.home.notice = "Waiting for the previous session to end."
+		work.home.notice = "Waiting for the previous request to finish."
 	case work.home.stale != nil:
 		work.home.notice = "Waiting for a fresh registry inventory."
 	case session == nil:
@@ -54,13 +56,53 @@ func (work *workspace) promptEndConnected(session *connectedSession) {
 	work.promptEnd(request.machine, nil)
 }
 
+func (work *workspace) promptRemoveMachine(machine registry.Machine) {
+	switch {
+	case work.ending != nil:
+		work.home.notice = "Waiting for the previous request to finish."
+	case work.home.stale != nil:
+		work.home.notice = "Waiting for a fresh registry inventory."
+	case machine.Online:
+		work.home.notice = "Only offline machines can be removed here."
+	default:
+		work.endPrompt = &endRequest{machine: machine.Name, offline: &machine}
+	}
+}
+
+func (request *endRequest) run(ctx context.Context, client workspaceClient) error {
+	if request.offline != nil {
+		return client.RemoveOfflineMachine(ctx, *request.offline)
+	}
+	return client.TerminateSession(ctx, request.machine, request.id)
+}
+
+func (request *endRequest) outcome(err error) string {
+	if request.offline != nil {
+		if err != nil {
+			return "Could not confirm removal: " + err.Error()
+		}
+		return "Removed " + request.machine + " from the registry."
+	}
+	label := request.machine + " / " + request.label
+	if err != nil {
+		return "Could not confirm end of " + label + ": " + err.Error()
+	}
+	return "Ended " + label
+}
+
 func (request *endRequest) confirmation(width, height int) []string {
 	if width < 20 {
 		return nil
 	}
 	width -= 2
-	lines := []string{"End session?"}
-	for _, target := range []string{"Machine: " + request.machine, "Session: " + request.label, "Stops the session's jobs."} {
+	title, verb := "End session?", "y End"
+	details := []string{"Machine: " + request.machine, "Session: " + request.label, "Stops the session's jobs."}
+	if request.offline != nil {
+		title, verb = "Remove offline machine?", "y Remove"
+		details = []string{"Machine: " + request.machine, "This revokes the machine's enrollment.", "If the agent comes back, it must be re-enrolled."}
+	}
+	var lines []string
+	for _, target := range append([]string{title}, details...) {
 		// Registry machine and session identifiers are ASCII.
 		for len(target) > width {
 			lines = append(lines, target[:width])
@@ -68,7 +110,7 @@ func (request *endRequest) confirmation(width, height int) []string {
 		}
 		lines = append(lines, target)
 	}
-	lines = append(lines, "y End", "Esc Cancel")
+	lines = append(lines, verb, "Esc Cancel")
 	if len(lines) > height {
 		return nil
 	}

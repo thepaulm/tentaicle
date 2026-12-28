@@ -27,6 +27,7 @@ type SessionSummary struct {
 }
 
 type Machine struct {
+	ID       string `json:"id,omitempty"`
 	Name     string `json:"name"`
 	Online   bool   `json:"online"`
 	Busy     bool   `json:"busy"`
