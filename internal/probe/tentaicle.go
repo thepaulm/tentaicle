@@ -25,8 +25,9 @@ const tentaicleUsage = `usage: tentaicle login [flags]
        tentaicle logout [flags]
        tentaicle agent enroll [flags]
        tentaicle agent run|start [flags] -- [program arguments]
-       tentaicle agent run --name <machine> --session <session> --agent <shell-command>
+       tentaicle agent run [--name <machine>] --session <session> --agent <shell-command>
        tentaicle agent stop|status [flags]
+       tentaicle show agents [--all]
        tentaicle local new|sessions [flags]
        tentaicle local attach [flags] <session>
        tentaicle machines [flags]
@@ -87,7 +88,7 @@ func tentaicleExitCode(command string, err error, logger *log.Logger) int {
 func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) error {
 	command := args[0]
 	args = args[1:]
-	if command == "agent" || command == "device" || command == "machine" || command == "users" || command == "local" {
+	if command == "agent" || command == "device" || command == "machine" || command == "users" || command == "local" || command == "show" {
 		if len(args) == 0 {
 			return errors.New(tentaicleUsage)
 		}
@@ -95,6 +96,19 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		args = args[1:]
 	}
 	switch command {
+	case "show agents":
+		flags := flag.NewFlagSet("tentaicle show agents", flag.ContinueOnError)
+		all := flags.Bool("all", false, "include stopped local agents")
+		if err := flags.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		if flags.NArg() != 0 {
+			return errors.New("unexpected positional arguments")
+		}
+		return showAgents(ctx, os.Stdout, *all)
 	case "login", "logout", "agent run", "agent start", "agent stop", "agent status", "agent enroll", "machines", "connect", "devices", "device revoke", "machine revoke", "users add", "sessions", "attach", "terminate", "exec", "local new", "local sessions", "local attach", "doctor":
 	default:
 		return errors.New("unknown tentaicle command")
@@ -199,6 +213,13 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	}
 	if agentType && *jsonOutput {
 		return errors.New("choose either --json or --agent-type")
+	}
+	if sessionRun && *stateDir == "" && *name == "" {
+		dir, err := runningAgentStateDir(ctx)
+		if err != nil {
+			return err
+		}
+		*stateDir = dir
 	}
 	if local {
 		if *stateDir == "" {

@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/thepaulm/tentaicle/internal/auth"
 	"github.com/thepaulm/tentaicle/internal/terminal"
 	"golang.org/x/sys/unix"
 )
@@ -68,6 +71,80 @@ func (l *agentLock) Close() {
 	_ = os.Remove(filepath.Join(l.dir, "agent.pid"))
 	l.file.Close()
 	l.file = nil
+}
+
+type localAgent struct {
+	auth.SavedAgent
+	running bool
+}
+
+func localAgents(ctx context.Context) ([]localAgent, error) {
+	agents, err := auth.SavedAgents()
+	if err != nil {
+		return nil, err
+	}
+	result := make([]localAgent, 0, len(agents))
+	for _, agent := range agents {
+		dialCtx, cancel := context.WithTimeout(ctx, time.Second)
+		_, closer, err := terminal.DialLocal(dialCtx, agent.Dir)
+		cancel()
+		switch {
+		case err == nil:
+			closer.Close()
+		case errors.Is(err, os.ErrNotExist), errors.Is(err, unix.ECONNREFUSED):
+		default:
+			return nil, fmt.Errorf("check local agent %q: %w", agent.Name, err)
+		}
+		result = append(result, localAgent{SavedAgent: agent, running: err == nil})
+	}
+	return result, nil
+}
+
+func runningAgentStateDir(ctx context.Context) (string, error) {
+	agents, err := localAgents(ctx)
+	if err != nil {
+		return "", err
+	}
+	var dir string
+	for _, agent := range agents {
+		if !agent.running {
+			continue
+		}
+		if dir != "" {
+			return "", errors.New("multiple local agents are running; use tentaicle show agents and specify --name or --state-dir")
+		}
+		dir = agent.Dir
+	}
+	if dir == "" {
+		return "", errors.New("no local agent is running; start one with tentaicle agent start --name <machine>")
+	}
+	return dir, nil
+}
+
+func showAgents(ctx context.Context, out io.Writer, all bool) error {
+	agents, err := localAgents(ctx)
+	if err != nil {
+		return err
+	}
+	running := make(map[string]bool, len(agents))
+	for _, agent := range agents {
+		if all || agent.running {
+			running[agent.Name] = running[agent.Name] || agent.running
+		}
+	}
+	if _, err := fmt.Fprintln(out, "AGENT\tSTATUS"); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(running)) {
+		status := "stopped"
+		if running[name] {
+			status = "running"
+		}
+		if _, err := fmt.Fprintf(out, "%s\t%s\n", name, status); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func agentStatus(ctx context.Context, dir string, stop bool) error {

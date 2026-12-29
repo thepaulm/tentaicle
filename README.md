@@ -128,6 +128,8 @@ credentials automatically.
    The saved login authorizes first enrollment. Later starts reuse the agent's
    own identity. The agent runs in the background under your OS account.
    Use `tentaicle agent status` to check it or `tentaicle agent stop` to stop it.
+   Run `tentaicle show agents` to list running agents for your local OS account.
+   Add `--all` to include stopped enrollments in the default state directory.
 
    Agent logs begin with the date, time, and machine name. By default they show
    warnings and errors. Use `--log-level debug` on `agent run` or `agent start`
@@ -176,9 +178,9 @@ tentaicle agent run --name home --session claude --agent claude
 tentaicle agent run --name home --session codex --agent codex
 ```
 
-`--session` selects an individual session on the running agent. You can
-reattach from a client with `tentaicle attach home claude` or select the session
-under `home` in the TUI.
+`--session` creates an individual session on the running agent. You can omit
+`--name` when exactly one local agent is running. Reattach from a client with
+`tentaicle attach home claude` or select the session under `home` in the TUI.
 
 Each agent supports up to eight running sessions and one client per session.
 Add `--takeover` to an attach command to

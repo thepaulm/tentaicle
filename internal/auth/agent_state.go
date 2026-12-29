@@ -8,6 +8,47 @@ import (
 	"strings"
 )
 
+type SavedAgent struct {
+	Name string
+	Dir  string
+}
+
+// SavedAgents finds enrolled identities in the default state tree.
+func SavedAgents() ([]SavedAgent, error) {
+	base, err := DefaultStateDir()
+	if err != nil {
+		return nil, err
+	}
+	named := filepath.Join(base, "agents")
+	dirs := []string{base}
+	for _, parent := range []string{base, named} {
+		entries, err := os.ReadDir(parent)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("list agent state directories in %s: %w", parent, err)
+		}
+		for _, entry := range entries {
+			dir := filepath.Join(parent, entry.Name())
+			if entry.IsDir() && dir != named {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	var agents []SavedAgent
+	for _, dir := range dirs {
+		saved, err := LoadState(dir, "agent")
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read agent identity in %s: %w", dir, err)
+		}
+		if saved.ID != "" && validName(saved.Name) {
+			agents = append(agents, SavedAgent{Name: saved.Name, Dir: dir})
+		}
+	}
+	return agents, nil
+}
+
 // DefaultAgentStateDir selects a named agent identity while retaining existing
 // enrollments created before named directories were the default.
 func DefaultAgentStateDir(name string) (string, error) {
