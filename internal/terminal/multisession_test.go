@@ -95,6 +95,59 @@ func TestSessionListReportsOnlyForegroundAgent(t *testing.T) {
 	}
 }
 
+func TestLocalAgentCommandsUseSeparateNamedSessions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	host := NewHost(ctx, Program{Path: "/bin/sh", Args: []string{"-c", "printf '\\nDEFAULT_READY\\n'; cat"}})
+	defer host.Close()
+	dir := t.TempDir()
+	endpoint, err := ListenLocal(ctx, dir, host, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer endpoint.Close()
+
+	start := Start{Action: "new-agent", Name: "claude", Command: "printf '\\nCLAUDE_READY\\n'; cat",
+		Term: "xterm", Size: Size{Rows: 24, Cols: 80}}
+	remote, done, stop := startRemoteTest(ctx, host, "desktop")
+	defer stop()
+	if _, _, err := request(ctx, remote, start); err == nil || !strings.Contains(err.Error(), "requires a local connection") {
+		t.Fatalf("remote program selection: %v", err)
+	}
+	<-done
+	if len(host.Sessions()) != 0 {
+		t.Fatal("remote program selection created a session")
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("agent refuses root")
+	}
+	for _, session := range []struct{ name, marker string }{{"claude", "CLAUDE_READY"}, {"codex", "CODEX_READY"}} {
+		local, closer, err := DialLocal(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closer.Close()
+		start.Name = session.name
+		start.Command = "printf '\\n" + session.marker + "\\n'; cat"
+		if err := startClient(ctx, local, start); err != nil {
+			t.Fatalf("create %s: %v", session.name, err)
+		}
+		expectOutput(t, ctx, local, []byte("\r\n"+session.marker+"\r\n"))
+	}
+
+	sessions := host.Sessions()
+	if len(sessions) != 2 || sessions[0].Name != "claude" || sessions[1].Name != "codex" {
+		t.Fatalf("named session inventory: %+v", sessions)
+	}
+	remoteDefault, _, stopDefault := startRemoteTest(ctx, host, "desktop")
+	defer stopDefault()
+	if err := startClient(ctx, remoteDefault, Start{Term: start.Term, Size: start.Size}); err != nil {
+		t.Fatalf("create default session: %v", err)
+	}
+	expectOutput(t, ctx, remoteDefault, []byte("\r\nDEFAULT_READY\r\n"))
+}
+
 func TestLocalAndRemoteSessionTakeover(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("agent refuses root")

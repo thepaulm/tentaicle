@@ -199,7 +199,7 @@ func (host *Host) terminate(ctx context.Context, target string) error {
 	}
 }
 
-func (host *Host) subscribe(ctx context.Context, start Start, location, device string) (*runningProgram, *subscriber, []byte, bool, error) {
+func (host *Host) subscribe(ctx context.Context, start Start, location, device string, program Program) (*runningProgram, *subscriber, []byte, bool, error) {
 	for {
 		host.mu.Lock()
 		if host.closed || ctx.Err() != nil || host.ctx.Err() != nil {
@@ -275,7 +275,7 @@ func (host *Host) subscribe(ctx context.Context, start Start, location, device s
 			for host.find(start.id) != nil || start.id == start.Name {
 				start.id = "s-" + rand.Text()
 			}
-			session, err := Launch(host.program, start)
+			session, err := Launch(program, start)
 			if err != nil {
 				host.mu.Unlock()
 				return nil, nil, nil, false, errors.New("could not start the configured program")

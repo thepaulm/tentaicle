@@ -164,6 +164,22 @@ tentaicle terminate office-pc work
 
 On the agent's computer, use `tentaicle local new --name work`, `tentaicle local sessions`,
 or `tentaicle local attach work`. Local commands work during a coordinator outage.
+
+To run different programs in named sessions on one enrolled machine, run these
+commands on that machine as the agent's OS user. Start the background agent
+once from the project directory, then create and attach to each session.
+
+```sh
+tentaicle agent start --name home
+tentaicle agent run --name home --session claude --agent claude
+# Press Ctrl-B, then d to detach before creating the next session.
+tentaicle agent run --name home --session codex --agent codex
+```
+
+`--session` selects an individual session on the running agent. You can
+reattach from a client with `tentaicle attach home claude` or select the session
+under `home` in the TUI.
+
 Each agent supports up to eight running sessions and one client per session.
 Add `--takeover` to an attach command to
 displace the current client. If you've enrolled several agents on the same

@@ -233,7 +233,12 @@ type requestError struct{ message string }
 func (e *requestError) Error() string { return "terminal: " + e.message }
 
 func request(ctx context.Context, wire Wire, start Start) (byte, []byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	timeout := 10 * time.Second
+	if start.Action == "new-agent" {
+		// The host checks the command in the account's login shell before launch.
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	payload, err := json.Marshal(start)
 	if err != nil {

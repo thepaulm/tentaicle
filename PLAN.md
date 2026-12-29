@@ -40,6 +40,7 @@ Provide these commands:
 | `tentaicle local attach <session> [--takeover]` | Attach to a session on this machine’s agent |
 | `tentaicle agent enroll --name <name> [--replace]` | Use the signed-in account to approve enrollment through a browser and register this OS account; `--replace` supersedes an existing machine of that name |
 | `tentaicle agent run` | Run the foreground agent |
+| `tentaicle agent run --name <machine> --session <name> --agent <command>` | Create and attach to a named session with its own command through the running agent's local socket |
 | `tentaicle agent start [--inhibit-sleep]` / `stop` / `status` | Start the agent in the background, stop it, or report its state |
 | `tentaicle machine revoke <machine>` | Disable the machine’s credential and remote access |
 | `tentaicle devices` / `device revoke <id>` | List and revoke CLI credentials |

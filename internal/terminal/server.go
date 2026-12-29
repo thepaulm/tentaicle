@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -69,6 +70,10 @@ func (host *Host) serve(ctx context.Context, wire Wire, location, device string,
 		}
 		return host.serveExec(ctx, wire, start)
 	}
+	// Only the Unix socket's same-user clients can select a session program.
+	if start.Action == "new-agent" && location != "locally" {
+		return rejectTerminal(ctx, wire, errors.New("choosing a session program requires a local connection"))
+	}
 	if err := validateRequest(start, device); err != nil {
 		return rejectTerminal(ctx, wire, err)
 	}
@@ -85,7 +90,15 @@ func (host *Host) serve(ctx context.Context, wire Wire, location, device string,
 		}
 		return completeRequest(ctx, wire, frameReady, nil)
 	}
-	run, sub, replay, truncated, err := host.subscribe(ctx, start, location, device)
+	program := host.program
+	if start.Action == "new-agent" {
+		program = AgentProgram(ctx, start.Command)
+		program.Dir = host.program.Dir
+		if err := CheckAgentCommand(ctx, program); err != nil {
+			return rejectTerminal(ctx, wire, err)
+		}
+	}
+	run, sub, replay, truncated, err := host.subscribe(ctx, start, location, device, program)
 	if err != nil {
 		return rejectTerminal(ctx, wire, err)
 	}
@@ -164,6 +177,11 @@ func validateRequest(start Start, device string) error {
 		}
 	case "new":
 		if start.Target == "" && !start.Takeover && (start.Name == "" || sessionName.MatchString(start.Name)) {
+			return validateStart(start)
+		}
+	case "new-agent":
+		if start.Target == "" && !start.Takeover && start.Key == "" && sessionName.MatchString(start.Name) &&
+			strings.TrimSpace(start.Command) != "" && !strings.ContainsRune(start.Command, 0) {
 			return validateStart(start)
 		}
 	case "attach":

@@ -25,6 +25,7 @@ const tentaicleUsage = `usage: tentaicle login [flags]
        tentaicle logout [flags]
        tentaicle agent enroll [flags]
        tentaicle agent run|start [flags] -- [program arguments]
+       tentaicle agent run --name <machine> --session <session> --agent <shell-command>
        tentaicle agent stop|status [flags]
        tentaicle local new|sessions [flags]
        tentaicle local attach [flags] <session>
@@ -106,6 +107,10 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 	name := flags.String("name", "", "machine name or login device label")
 	program := flags.String("program", "", "program to run on this agent, e.g. /bin/bash")
 	runAgent := command == "agent run" || command == "agent start"
+	var sessionName string
+	if command == "agent run" {
+		flags.StringVar(&sessionName, "session", "", "create and attach to a named session on the running local agent")
+	}
 	var agentCommand string
 	var logLevel string
 	if runAgent {
@@ -135,8 +140,21 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 		}
 		return err
 	}
+	sessionRun := flagVisits(flags)["session"]
+	if sessionRun {
+		if sessionName == "" || agentCommand == "" || flags.NArg() != 0 {
+			return errors.New("--session requires a session name and --agent, with no trailing arguments")
+		}
+		for option := range flagVisits(flags) {
+			switch option {
+			case "name", "state-dir", "session", "agent":
+			default:
+				return fmt.Errorf("--%s cannot be used with --session", option)
+			}
+		}
+	}
 	agent := runAgent || command == "agent enroll"
-	local := strings.HasPrefix(command, "local ") || command == "agent stop" || command == "agent status"
+	local := sessionRun || strings.HasPrefix(command, "local ") || command == "agent stop" || command == "agent status"
 	var agentLevel logging.LogLevel
 	if runAgent {
 		agentLogPrefix(logger, *name)
@@ -195,6 +213,9 @@ func tentaicleCommand(ctx context.Context, args []string, logger *log.Logger) er
 			*stateDir = dir
 		}
 		switch command {
+		case "agent run":
+			start := terminal.Start{Action: "new-agent", Name: sessionName, Command: agentCommand}
+			return localCommand(ctx, *stateDir, start, false)
 		case "agent stop", "agent status":
 			if flags.NArg() != 0 {
 				return errors.New("unexpected positional arguments")
